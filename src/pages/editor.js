@@ -786,7 +786,7 @@ function renderDetailsTab(container) {
     }
     // Show warning if changing an existing slug
     if (status && originalSlug && val !== originalSlug) {
-      status.innerHTML = '<span style="color:#dc2626;"><i class="fas fa-exclamation-triangle"></i> Changing this slug will break any QR codes or shared links that use the current short URL.</span>'
+      status.innerHTML = '<span style="color:#dc2626;"><i class="fas fa-exclamation-triangle"></i> Changing this slug will break QR codes and shared links that use the current short URL (download a new QR code afterwards).</span>'
     } else if (status) {
       status.textContent = ''
     }
@@ -803,8 +803,9 @@ function renderDetailsTab(container) {
     if (originalSlug && val !== originalSlug && val) {
       const confirmed = confirm(
         'You are changing this collection\'s URL slug.\n\n' +
-        'Any QR codes or shared links using the short URL format will stop working.\n' +
-        '(Note: QR codes using the legacy ?collection= format will still work.)\n\n' +
+        'QR codes and shared links that use the current short URL will stop working,\n' +
+        'so re-download your QR code afterwards. (Older QR codes that use the long\n' +
+        'public.html?collection= link keep working.)\n\n' +
         'Continue?'
       )
       if (confirmed) {
@@ -998,8 +999,9 @@ async function saveCollectionSettings() {
   if (slug !== collection.slug && collection.slug) {
     const confirmed = confirm(
       'You are changing this collection\'s URL slug.\n\n' +
-      'Any QR codes or shared links using the short URL format will stop working.\n' +
-      '(Note: QR codes using the legacy ?collection= format will still work.)\n\n' +
+      'QR codes and shared links that use the current short URL will stop working,\n' +
+      'so re-download your QR code afterwards. (Older QR codes that use the long\n' +
+      'public.html?collection= link keep working.)\n\n' +
       'Continue?'
     )
     if (!confirmed) return
@@ -1676,7 +1678,7 @@ function livePreviewTheme() {
 }
 
 function renderQRCodeTab(container) {
-  renderQRTab(container, collection, user)
+  renderQRTab(container, collection, user, { username: profile?.username })
 }
 
 function renderAnalyticsTab(container) {
@@ -1684,228 +1686,37 @@ function renderAnalyticsTab(container) {
 }
 
 // ── Live Preview ──
-// Renders phone preview matching v0.6.7's exact HTML structure and CSS classes
+// The phone frame shows the real public page (public.html?preview=1) in an iframe, laid out at
+// a real phone width and scaled to fit, so the preview matches what visitors see exactly.
+// Each call sends the current, unsaved state (optionally with a theme being previewed).
+let previewFrame = null
+let previewReady = false
+let previewPending = null
+
 function renderPreview(themeOverride) {
-  const preview = document.getElementById('phone-preview')
-  if (!preview) return
-
-  const nt = normalizeTheme(themeOverride || collection.theme)
-  const pd = collection.presentation_data || {}
-  const p = profile || {}
-
-  // Background
-  const bgType = nt.backgroundType
-  let bgStyle = ''
-  if (bgType === 'gradient' && nt.gradientText) {
-    bgStyle = `background: ${nt.gradientText};`
-  } else if (bgType === 'image' && nt.backgroundImage) {
-    const posX = nt.backgroundImageX
-    const posY = nt.backgroundImageY
-    const scale = nt.backgroundImageScale
-    bgStyle = `background: url('${nt.backgroundImage}') ${posX}% ${posY}% / ${scale}% no-repeat;`
-  } else {
-    bgStyle = `background: ${nt.backgroundColor};`
+  const host = document.getElementById('phone-preview')
+  if (!host) return
+  if (!previewFrame || !host.contains(previewFrame)) {
+    host.innerHTML = '<div class="phone-screen"><iframe class="phone-frame" src="/public.html?preview=1" title="Live preview of your public page"></iframe></div>'
+    previewFrame = host.querySelector('iframe')
+    previewReady = false
   }
-
-  // Text colors — profile and presentation always use the same color
-  const presentationTextColor = nt.presentationTextColor
-  const profileTextColor = presentationTextColor
-
-  // Button styles
-  const buttonStyle = nt.buttonStyle
-  const buttonBg = nt.buttonBackgroundColor
-  const buttonText = nt.buttonTextColor
-  const borderRadius = nt.buttonBorderRadius
-  const borderEnabled = nt.borderEnabled
-  const borderType = nt.borderType
-  const borderStyle = nt.borderStyle
-  const borderColor = nt.borderColor
-  const borderGradient = nt.borderGradient
-
-  // Profile photo
-  const photoSrc = p.profile_photo || ''
-  let photoPosition = { scale: 100, x: 50, y: 50 }
-  if (p.profile_photo_position) {
-    try {
-      photoPosition = typeof p.profile_photo_position === 'string'
-        ? JSON.parse(p.profile_photo_position)
-        : p.profile_photo_position
-    } catch { /* use defaults */ }
+  previewPending = {
+    type: 'academiqr-preview',
+    collection: { ...collection, theme: themeOverride || collection.theme },
+    links: links.filter(l => l.is_active !== false),
+    profile: profile || {},
   }
-  const scaleVal = (photoPosition.scale || 100) / 100
-  const panX = ((photoPosition.x || 50) - 50) * -1
-  const panY = ((photoPosition.y || 50) - 50) * -1
-
-  // Social links
-  const allSocials = [
-    { key: 'social_email', icon: 'fa-envelope', prefix: 'mailto:', fab: false },
-    { key: 'social_website', icon: 'fa-globe', prefix: '', fab: false },
-    { key: 'social_instagram', icon: 'fa-instagram', prefix: '', fab: true },
-    { key: 'social_facebook', icon: 'fa-facebook', prefix: '', fab: true },
-    { key: 'social_twitter', icon: 'fa-x-twitter', prefix: '', fab: true },
-    { key: 'social_linkedin', icon: 'fa-linkedin', prefix: '', fab: true },
-    { key: 'social_youtube', icon: 'fa-youtube', prefix: '', fab: true },
-    { key: 'social_tiktok', icon: 'fa-tiktok', prefix: '', fab: true },
-    { key: 'social_snapchat', icon: 'fa-snapchat', prefix: '', fab: true },
-    { key: 'social_google_scholar', icon: 'fa-graduation-cap', prefix: '', fab: false },
-    { key: 'social_orcid', icon: 'fa-orcid', prefix: '', fab: true },
-    { key: 'social_researchgate', icon: 'fa-researchgate', prefix: '', fab: true }
-  ]
-
-  // Apply user's custom order if saved
-  const savedOrder = p.social_order
-  let socials
-  if (savedOrder && Array.isArray(savedOrder)) {
-    const ordered = []
-    for (const key of savedOrder) {
-      const s = allSocials.find(s => s.key === `social_${key}`)
-      if (s) ordered.push(s)
-    }
-    for (const s of allSocials) {
-      if (!ordered.includes(s)) ordered.push(s)
-    }
-    socials = ordered.filter(s => p[s.key]?.trim())
-  } else {
-    socials = allSocials.filter(s => p[s.key]?.trim())
-  }
-
-  // Presentation data
-  const title = pd.title || 'Untitled'
-  const showTitle = pd.displayTitle !== false
-  const showConference = pd.displayConference !== false
-  const conference = pd.conference || ''
-  const location = pd.location || ''
-  const date = pd.date ? formatDate(pd.date) : ''
-
-  const activeLinks = links.filter(l => l.is_active !== false)
-
-  // Build inline style for link buttons — border effects do NOT apply here (they're for the phone frame)
-  function btnInlineStyle() {
-    let style = `color: ${buttonText}; border-radius: 8px; font-size: 1.14rem;`
-
-    if (buttonStyle === 'solid') {
-      style += `background: ${buttonBg} !important; border-color: ${buttonBg} !important;`
-    } else if (buttonStyle === 'outline') {
-      style += `background: transparent !important; border: 2px solid ${buttonText} !important; color: ${buttonText} !important;`
-    } else {
-      // soft (glass) — default CSS class styling, just override text color
-      style += `color: ${buttonText} !important;`
-    }
-
-    return style
-  }
-
-  // Apply border effects to PHONE FRAME only (matches v0.6.7 behavior)
-  const mockup = preview.closest('.phone-mockup') || preview.parentElement
-  if (mockup) {
-    // Reset styles first
-    mockup.style.boxShadow = '0 20px 40px rgba(0, 0, 0, 0.3)'
-    mockup.style.padding = '8px'
-
-    if (borderEnabled) {
-      if (borderType === 'gradient' && borderGradient) {
-        // Gradient border on phone frame
-        if (borderStyle === 'thin') {
-          mockup.style.background = borderGradient
-          mockup.style.padding = '8px'
-          mockup.style.boxShadow = `inset 0 0 0 3px transparent, 0 20px 40px rgba(0, 0, 0, 0.3)`
-        } else {
-          // frame fill
-          mockup.style.background = borderGradient
-          mockup.style.padding = '8px'
-        }
-      } else {
-        // Solid border on phone frame
-        if (borderStyle === 'thin') {
-          mockup.style.background = '#1e293b'
-          mockup.style.boxShadow = `inset 0 0 0 8px ${borderColor}, 0 20px 40px rgba(0, 0, 0, 0.3)`
-        } else {
-          // frame fill
-          mockup.style.background = borderColor
-        }
-      }
-    } else {
-      mockup.style.background = '#1e293b'
-    }
-  }
-
-  // Has any presentation info to show?
-  const hasPresentation = (showTitle && title) || (showConference && conference) || location || date
-
-  preview.innerHTML = `
-    <div class="phone-screen" style="${bgStyle}">
-      <!-- Header content — wraps profile + presentation like v0.6.7 -->
-      <div class="phone-header-content">
-        <!-- Profile — avatar + name side by side -->
-        <div class="phone-profile-section">
-          ${photoSrc ? `
-            <div class="phone-avatar">
-              <img src="${escapeHtml(photoSrc)}" alt="Profile"
-                   style="transform: translate(${panX}%, ${panY}%) scale(${scaleVal}) !important; transform-origin: center center !important;"
-                   onerror="this.parentElement.style.display='none'">
-            </div>
-          ` : ''}
-          <div class="phone-name-section">
-            ${p.display_name ? `<h4 class="phone-display-name" style="color: ${profileTextColor};">${escapeHtml(p.display_name)}</h4>` : ''}
-            ${socials.length > 0 ? `
-              <div class="phone-socials">
-                ${socials.map(s => `
-                  <span class="phone-social-icon ${s.key}" title="${s.key.replace('social_', '')}">
-                    <i class="${s.fab ? 'fab' : 'fas'} ${s.icon}"></i>
-                  </span>
-                `).join('')}
-              </div>
-            ` : ''}
-          </div>
-        </div>
-
-        <!-- Presentation Info -->
-        ${hasPresentation ? `
-          <div class="phone-presentation" style="color: ${presentationTextColor};">
-            ${showTitle ? `<div class="phone-info-field"><span class="phone-info-value">${escapeHtml(title)}</span></div>` : ''}
-            ${showConference && conference ? `<div class="phone-info-field"><span class="phone-info-value">${escapeHtml(conference)}</span></div>` : ''}
-            ${location ? `<div class="phone-info-field"><span class="phone-info-value" style="font-size:0.9rem;">${escapeHtml(location)}</span></div>` : ''}
-            ${date ? `<div class="phone-info-field"><span class="phone-info-value" style="font-size:0.9rem;">${escapeHtml(date)}</span></div>` : ''}
-          </div>
-        ` : ''}
-      </div>
-
-      <!-- Links -->
-      <div class="phone-links">
-        ${activeLinks.length === 0 ? `
-          <p class="phone-empty" style="color: ${presentationTextColor};">No active links</p>
-        ` : activeLinks.map(link => {
-          // Calculate link image transform — use resolved values for library-linked links
-          const pos = getDisplayImagePosition(link)
-          const sc = getDisplayImageScale(link)
-          const imgStyle = imageStyleAttrs(pos.x, pos.y, sc)
-          const linkImgUrl = getDisplayImageUrl(link)
-          const linkTitle = getDisplayTitle(link) || 'Untitled'
-
-          return `
-            <div class="phone-link-btn ${buttonStyle}" style="${btnInlineStyle()}">
-              ${linkImgUrl ? `
-                <div class="phone-link-image-wrapper">
-                  <div class="phone-link-image">
-                    <img src="${escapeHtml(linkImgUrl)}" alt=""
-                      style="${imgStyle}"
-                      onerror="this.parentElement.innerHTML='<i class=\\'fas fa-link\\' style=\\'color:#6b7280\\'></i>'">
-                  </div>
-                </div>
-              ` : ''}
-              <div class="phone-link-text">${escapeHtml(linkTitle)}</div>
-            </div>
-          `
-        }).join('')}
-      </div>
-
-      <!-- Footer -->
-      <div class="phone-footer" style="color: ${profileTextColor};">
-        <p class="phone-footer-text">Powered by <a href="https://academiqr.com" style="color: ${profileTextColor};">AcademiQR.com</a></p>
-      </div>
-    </div>
-  `
+  if (previewReady) previewFrame.contentWindow.postMessage(previewPending, location.origin)
 }
+
+window.addEventListener('message', (e) => {
+  if (e.origin !== location.origin || !previewFrame || e.source !== previewFrame.contentWindow) return
+  if (e.data?.type === 'academiqr-preview-ready') {
+    previewReady = true
+    if (previewPending) previewFrame.contentWindow.postMessage(previewPending, location.origin)
+  }
+})
 
 function formatDate(dateStr) {
   try {

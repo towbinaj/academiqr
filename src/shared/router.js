@@ -79,7 +79,8 @@ export function getPublicUrl(userId, collectionId, options = {}) {
 
   // Short URL format if username and slug are available
   if (username && slug) {
-    return `https://academiqr.com/u/${username}/${slug}`
+    // Encode each segment: older slugs can contain spaces or '&'
+    return `https://academiqr.com/u/${encodeURIComponent(username)}/${encodeURIComponent(slug)}`
   }
 
   // Fallback: legacy query param format
