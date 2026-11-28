@@ -19,12 +19,15 @@ test('preview is the real public page and updates live as you type', async ({ pa
   await expect(preview.locator('a.public-link-btn').first()).toContainText('Link A edited', { timeout: 5000 })
 })
 
-test('preview is laid out at phone width and clicks in it do nothing', async ({ page, context }) => {
+test('preview is laid out at phone width; links open in a new tab without recording analytics', async ({ page, context }) => {
   const { writes, preview } = await openEditor(page, context)
   expect(await preview.locator('body').evaluate(() => innerWidth)).toBe(390)
-  const pagesBefore = context.pages().length
-  await preview.locator('a.public-link-btn').first().click()
-  await page.waitForTimeout(500)
-  expect(context.pages().length).toBe(pagesBefore)
+  await context.route('https://link-a.test/**', r => r.fulfill({ status: 200, contentType: 'text/html', body: '<title>Link A target</title>' }))
+  const [popup] = await Promise.all([context.waitForEvent('page'), preview.locator('a.public-link-btn').first().click()])
+  await popup.waitForLoadState()
+  expect(popup.url()).toBe('https://link-a.test/')
+  await page.waitForTimeout(300)
   expect(writes.filter(w => ['page_views', 'link_clicks'].includes(w.table))).toEqual([])
+  // the preview itself stayed on the collection
+  await expect(preview.locator('a.public-link-btn')).toHaveCount(2)
 })
