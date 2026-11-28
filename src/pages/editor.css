@@ -815,7 +815,14 @@ select:focus {
 
 /* Real public page in an iframe: laid out at a typical phone width (390 CSS px) and scaled
    down to the 344px screen so text wrapping and sizes match a real phone */
-.phone-screen:has(> .phone-frame) { overflow: hidden; }
+.phone-screen:has(> .phone-frame) {
+  overflow: hidden;
+  /* match the bezel: a white background bled through the rounded clip as a hairline halo */
+  background: #1e293b;
+  /* clip exactly along the page's gradient frame (24px radius x 0.8821 scale), so no sliver of
+     page background shows between the frame's rounded corners and the screen's */
+  border-radius: 21.17px;
+}
 .phone-frame {
   display: block;
   flex-shrink: 0; /* .phone-screen is a flex column; don't squeeze to 635px */
