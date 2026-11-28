@@ -700,27 +700,7 @@ function renderDetailsTab(container) {
               <button class="btn-secondary" id="browse-media-btn" ${usingDefaults ? 'disabled' : ''}><i class="fas fa-images"></i> Browse</button>
               <input type="file" id="link-image-file" accept="image/*" style="display:none;">
             </div>
-            ${currentImageUrl ? `
-              <div class="image-preview" style="margin-top:12px;">
-                <img src="${escapeHtml(currentImageUrl)}" alt="Preview"
-                     style="${imageStyleAttrs(imgPos.x, imgPos.y, imgScale)}"
-                     onerror="this.style.display='none'">
-              </div>
-              ${!usingDefaults ? `
-              <div class="form-group" style="margin-top:8px;">
-                <label>Image Position X</label>
-                <input type="range" id="link-img-pos-x" min="0" max="100" value="${imgPos.x ?? 50}" class="range-input">
-              </div>
-              <div class="form-group">
-                <label>Image Position Y</label>
-                <input type="range" id="link-img-pos-y" min="0" max="100" value="${imgPos.y ?? 50}" class="range-input">
-              </div>
-              <div class="form-group">
-                <label>Image Scale</label>
-                <input type="range" id="link-img-scale" min="50" max="300" value="${imgScale}" class="range-input">
-              </div>
-              ` : ''}
-            ` : ''}
+            <div id="link-image-controls">${linkImageControlsHtml(link)}</div>
           </div>
 
           <div class="form-group">
@@ -860,6 +840,10 @@ function renderDetailsTab(container) {
         linkSaver.trigger()
       })
     })
+    document.getElementById('link-title')?.addEventListener('input', (e) => {
+      const label = document.querySelector('.link-editor-header strong')
+      if (label) label.textContent = e.target.value.trim() || 'Untitled'
+    })
 
     // Link tags
     const linkTagsDisplay = document.getElementById('link-tags-display')
@@ -960,13 +944,11 @@ function renderDetailsTab(container) {
       }
     })
 
+    // Show/refresh the preview + sliders once a typed or pasted URL is committed
+    document.getElementById('link-image')?.addEventListener('change', refreshLinkImageControls)
+
     // Link image position sliders
-    ;['link-img-pos-x', 'link-img-pos-y', 'link-img-scale'].forEach(id => {
-      document.getElementById(id)?.addEventListener('input', () => {
-        updateLinkImagePreview()
-        linkSaver.trigger()
-      })
-    })
+    bindLinkImageSliders()
   }
 
   setupSectionToggle(container)
@@ -1103,6 +1085,7 @@ async function handleLinkImageUpload(e) {
       renderPreview()
       renderLinksList()
       linkSaver.trigger()
+      refreshLinkImageControls()
     }
   } catch (error) {
     console.error('Image upload failed:', error)
@@ -1113,6 +1096,70 @@ async function handleLinkImageUpload(e) {
       uploadBtn.innerHTML = originalHtml
     }
   }
+}
+
+/**
+ * Image preview + position/scale sliders for the selected link, from its current state.
+ * Re-rendered on its own (refreshLinkImageControls) when the image changes, so a first
+ * upload immediately shows the preview and sliders without rebuilding the whole form.
+ */
+function linkImageControlsHtml(link) {
+  const hasSource = !!link.source_link_id
+  const hasCustom = hasCustomOverrides(link)
+  const isCustomizing = hasSource ? !link.use_library_defaults : hasCustom
+  const usingDefaults = hasSource && link.use_library_defaults
+  const imageUrl = usingDefaults
+    ? (getDisplayImageUrl(link) || '')
+    : (isCustomizing && hasCustom ? (link.custom_overrides.image_url ?? link.image_url ?? '') : (link.image_url || ''))
+  if (!imageUrl) return ''
+  const imgPos = usingDefaults
+    ? getDisplayImagePosition(link)
+    : isCustomizing && hasCustom && link.custom_overrides.image_position
+      ? link.custom_overrides.image_position
+      : (link.image_position || link.imagePosition || { x: 50, y: 50 })
+  const imgScale = usingDefaults
+    ? getDisplayImageScale(link)
+    : isCustomizing && hasCustom && link.custom_overrides.image_scale != null
+      ? link.custom_overrides.image_scale
+      : (link.image_scale ?? link.imageScale ?? 100)
+  return `
+              <div class="image-preview" style="margin-top:12px;">
+                <img src="${escapeHtml(imageUrl)}" alt="Preview"
+                     style="${imageStyleAttrs(imgPos.x, imgPos.y, imgScale)}"
+                     onerror="this.style.display='none'">
+              </div>
+              ${!usingDefaults ? `
+              <div class="form-group" style="margin-top:8px;">
+                <label for="link-img-pos-x">Image Position X</label>
+                <input type="range" id="link-img-pos-x" min="0" max="100" value="${imgPos.x ?? 50}" class="range-input">
+              </div>
+              <div class="form-group">
+                <label for="link-img-pos-y">Image Position Y</label>
+                <input type="range" id="link-img-pos-y" min="0" max="100" value="${imgPos.y ?? 50}" class="range-input">
+              </div>
+              <div class="form-group">
+                <label for="link-img-scale">Image Scale</label>
+                <input type="range" id="link-img-scale" min="50" max="300" value="${imgScale}" class="range-input">
+              </div>
+              ` : ''}`
+}
+
+function bindLinkImageSliders() {
+  ;['link-img-pos-x', 'link-img-pos-y', 'link-img-scale'].forEach(id => {
+    document.getElementById(id)?.addEventListener('input', () => {
+      updateLinkImagePreview()
+      linkSaver.trigger()
+    })
+  })
+}
+
+/** Redraw just the image preview + sliders (after upload / browse / URL change). */
+function refreshLinkImageControls() {
+  const wrap = document.getElementById('link-image-controls')
+  const link = links.find(l => l.id === selectedLinkId)
+  if (!wrap || !link) return
+  wrap.innerHTML = linkImageControlsHtml(link)
+  bindLinkImageSliders()
 }
 
 function updateLinkImagePreview() {
