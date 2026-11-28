@@ -43,6 +43,15 @@ export async function mockSupabase(context, data = {}) {
     if (url.pathname === '/auth/v1/user') return data.signedIn ? json(user) : json({ message: 'no session' }, 401)
     if (url.pathname === '/auth/v1/token') return json({ error: 'invalid_grant', error_description: 'Invalid login credentials', code: 'invalid_credentials' }, 400)
     if (url.pathname.startsWith('/auth/')) return json({})
+    if (url.pathname.startsWith('/storage/v1/object/public/') && method === 'GET') {
+      // Any public storage file: serve an 8x8 PNG so <img> previews render
+      return route.fulfill({ status: 200, contentType: 'image/png', headers: cors, body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGNgYPiPhkhCqXoAzFkf4WEDkYQAAAAASUVORK5CYII=', 'base64') })
+    }
+    if (url.pathname.startsWith('/storage/v1/object/') && method === 'POST') {
+      const key = url.pathname.replace('/storage/v1/object/', '')
+      writes.push({ method: 'UPLOAD', table: 'storage', query: key, body: null })
+      return json({ Key: key, Id: 'mock-upload' })
+    }
     if (url.pathname === '/functions/v1/rate-limit-check') return json({ allowed: true, isLocked: false, remainingTime: 0 })
 
     if (method !== 'GET' && method !== 'HEAD') {

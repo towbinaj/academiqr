@@ -464,13 +464,14 @@ function applyColorFromText(container, textId, pickerId) {
 
 // ── Main Render ──
 
-export function renderQRCodeTab(container, collection, user) {
+export function renderQRCodeTab(container, collection, user, options = {}) {
   if (!collection || !user) {
     container.innerHTML = '<div class="qr-tab"><p>Please select a collection first.</p></div>'
     return
   }
 
-  const publicUrl = getPublicUrl(user.id, collection.id)
+  // Short URL (academiqr.com/u/{username}/{slug}) when the user has a username; legacy form otherwise
+  const publicUrl = getPublicUrl(user.id, collection.id, { username: options.username, slug: collection.slug })
   const qrData = collection.qr_code_data || {}
 
   // Reset state

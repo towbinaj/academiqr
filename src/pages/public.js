@@ -8,6 +8,11 @@ import { resolveLibraryDefaults, getDisplayTitle, getDisplayImageUrl, getDisplay
 
 const root = document.getElementById('public-root')
 
+// Preview mode: the editor embeds this page (public.html?preview=1) in its phone frame and
+// sends the collection/links/profile to render, so the preview IS the real page. No fetching,
+// no analytics, no passkey prompt; links still open (in a new tab) so they can be tested.
+const IS_PREVIEW = new URLSearchParams(location.search).get('preview') === '1' && window.parent !== window
+
 // ── Helpers ──
 function escapeHtml(str) {
   const div = document.createElement('div')
@@ -559,4 +564,24 @@ async function init() {
   }
 }
 
-init()
+function initPreview() {
+  window.addEventListener('message', (e) => {
+    if (e.origin !== location.origin || e.source !== window.parent) return
+    const d = e.data
+    if (d?.type === 'academiqr-preview') renderPage(d.collection, d.links || [], d.profile || {})
+  })
+  // Name this page's <main> so it's distinguishable from the editor's own <main>
+  root.setAttribute('aria-label', 'Preview of your public page')
+  // Links work (handy for checking them) but always open in a new tab, never inside the frame;
+  // stopping propagation in the capture phase skips the click-tracking handlers (no analytics)
+  root.addEventListener('click', (e) => {
+    const a = e.target.closest('a')
+    if (!a) return
+    e.stopPropagation()
+    if (!a.href.startsWith('mailto:')) { a.target = '_blank'; a.rel = 'noopener noreferrer' }
+  }, true)
+  window.parent.postMessage({ type: 'academiqr-preview-ready' }, location.origin)
+}
+
+if (IS_PREVIEW) initPreview()
+else init()
