@@ -135,7 +135,8 @@ function normalizeTheme(raw) {
     buttonBorderRadius: raw.buttonBorderRadius || raw.borderRadius || '8px',
     borderEnabled: borderOn,
     borderType: raw.borderType || 'solid',
-    borderStyle: (raw.borderStyle === 'fill' || raw.borderStyle === 'thin') ? raw.borderStyle : 'fill',
+    // 'thin' 3px / 'fill' 8px (shown as Medium) / 'thick' 12px
+    borderStyle: ['thin', 'fill', 'thick'].includes(raw.borderStyle) ? raw.borderStyle : 'fill',
     borderColor: raw.borderColor || '#1A2F5B',
     borderGradient: raw.borderGradient || raw.borderGradientText || '',
   }
@@ -273,9 +274,9 @@ function renderPage(collection, links, profile) {
     bgStyle = `background: ${nt.backgroundColor};`
   }
 
-  // Border frame style. "Frame fill" = 8px frame in the border colour/gradient; "Thin border" = the
-  // same colour/gradient at 3px (previously thin painted an 8px inset shadow over the 8px frame, so
-  // it looked identical to fill, and it was ignored for gradients)
+  // Border frame in the border colour/gradient; width by style: thin 3px, medium ('fill') 8px,
+  // thick 12px. (Thin used to paint an 8px inset shadow over the 8px frame, so it looked identical
+  // to fill, and it was ignored for gradients.)
   let frameStyle = 'background: #1e293b;'
   let frameClass = ''
   if (nt.borderEnabled) {
@@ -283,6 +284,7 @@ function renderPage(collection, links, profile) {
       ? `background: ${nt.borderGradient};`
       : `background: ${nt.borderColor};`
     if (nt.borderStyle === 'thin') frameClass = ' public-frame--thin'
+    else if (nt.borderStyle === 'thick') frameClass = ' public-frame--thick'
   }
 
   // Profile photo

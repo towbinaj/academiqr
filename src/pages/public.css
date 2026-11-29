@@ -116,13 +116,21 @@ body {
   }
 }
 
-/* Thin border: 3px frame; the screen's corners stay concentric (24px - 3px) */
+/* Border widths: thin 3px / medium 8px (default .public-frame) / thick 12px.
+   The screen's corners stay concentric with the 24px frame (24 - width). */
 .public-frame--thin {
   padding: 3px;
 }
 .public-frame--thin .public-screen {
   height: calc(100dvh - 6px);
   border-radius: 21px;
+}
+.public-frame--thick {
+  padding: 12px;
+}
+.public-frame--thick .public-screen {
+  height: calc(100dvh - 24px);
+  border-radius: 12px;
 }
 
 /* ── Screen Content ── */
@@ -139,7 +147,8 @@ body {
 
 @media (min-width: 480px) {
   .public-screen,
-  .public-frame--thin .public-screen {
+  .public-frame--thin .public-screen,
+  .public-frame--thick .public-screen {
     height: auto;
     min-height: 580px;
   }
