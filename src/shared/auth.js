@@ -115,3 +115,17 @@ export async function requireAuth() {
   }
   return user
 }
+
+/**
+ * Is this username free? Uses the username_available() database function (works even though
+ * other people's profiles aren't readable); falls back to a direct lookup if the function
+ * hasn't been created yet (see migrations/restrict_public_profiles.sql).
+ * @param {string} name normalized username
+ * @returns {Promise<boolean>}
+ */
+export async function isUsernameAvailable(name) {
+  const { data, error } = await supabase.rpc('username_available', { name })
+  if (!error && typeof data === 'boolean') return data
+  const { data: rows } = await supabase.from('profiles').select('id').eq('username', name).limit(1)
+  return !(rows && rows.length > 0)
+}

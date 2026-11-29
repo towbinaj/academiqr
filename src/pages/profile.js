@@ -3,7 +3,7 @@
  * Edit display name, profile photo, social links.
  * Matches v0.6.7 profile modal functionality as a dedicated page.
  */
-import { requireAuth, signOut } from '../shared/auth.js'
+import { requireAuth, signOut, isUsernameAvailable } from '../shared/auth.js'
 import { supabase } from '../shared/supabase.js'
 import { navigate } from '../shared/router.js'
 import { compressAndUpload, listUserImages, deleteUserImages } from '../shared/image-utils.js'
@@ -11,6 +11,7 @@ import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-t
 import { showToast } from '../shared/toast.js'
 import { createAutoSaver, registerAutoSaver } from '../shared/auto-save.js'
 import Sortable from 'sortablejs'
+import { escapeHtml } from '../shared/security.js'
 // write-excel-file is lazy-loaded only when the user exports to Excel
 let writeExcelFile = null
 async function loadExcelWriter() {
@@ -38,11 +39,6 @@ function objectsToCsv(rows, headers = Object.keys(rows[0] || {})) {
     .join('\r\n') + '\r\n'
 }
 
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}
 
 let user = null
 let profile = null
@@ -249,6 +245,7 @@ async function handlePhotoUpload(e) {
     photoState.x = 50
     photoState.y = 50
     updatePhotoPreview()
+    profileSaver?.trigger()
   } catch (error) {
     console.error('Photo upload failed:', error)
     showToast('Photo upload failed: ' + error.message, 'error')
@@ -288,7 +285,7 @@ async function browseMediaForPhoto() {
         <div class="media-picker-grid">
           ${images.map(img => `
             <div class="media-picker-item" data-url="${img.url.replace(/"/g, '&quot;')}">
-              <img src="${img.url.replace(/"/g, '&quot;')}" alt="${img.name}" loading="lazy">
+              <img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.name)}" loading="lazy">
             </div>
           `).join('')}
         </div>
@@ -310,6 +307,7 @@ async function browseMediaForPhoto() {
         photoState.x = 50
         photoState.y = 50
         updatePhotoPreview()
+        profileSaver?.trigger()
         close()
       })
     })
@@ -329,6 +327,7 @@ function removePhoto() {
   const fileInput = document.getElementById('photo-upload')
   if (fileInput) fileInput.value = ''
   updatePhotoPreview()
+  profileSaver?.trigger()
   // Hide edit panel if open
   document.getElementById('photo-edit-panel').style.display = 'none'
 }
@@ -369,6 +368,7 @@ function saveEditPosition() {
   editBackup = null
   document.getElementById('photo-edit-panel').style.display = 'none'
   updatePhotoPreview()
+  profileSaver?.trigger()
 }
 
 function cancelEditPosition() {
@@ -434,10 +434,24 @@ function validateSocialInput(input, type) {
 }
 
 // ── Save Profile Data (shared by autosave and button) ──
-async function saveProfileData() {
+// The username is permanent, so it is only ever set by an explicit "Save Profile" click
+// (validated, checked for availability and confirmed) — never by an auto-save of another field,
+// which used to save half-typed names.
+async function saveProfileData({ explicit = false } = {}) {
   const displayName = document.getElementById('display-name')?.value?.trim() || ''
-  const username = document.getElementById('username')?.value?.trim().toLowerCase().replace(/[^a-z0-9-]/g, '') || null
-  const finalUsername = profile?.username ? profile.username : username
+  let newUsername = null
+  if (explicit && !profile?.username) {
+    const typed = document.getElementById('username')?.value?.trim().toLowerCase().replace(/[^a-z0-9-]/g, '') || ''
+    if (typed && typed.length < 3) {
+      showToast('Username must be at least 3 characters — the rest of your profile was saved without it.', 'warning')
+    } else if (typed) {
+      if (!(await isUsernameAvailable(typed))) {
+        showToast(`The username "${typed}" is taken — the rest of your profile was saved without it.`, 'warning')
+      } else if (confirm(`Set your username to "${typed}"?\n\nYour collections will be at academiqr.com/u/${typed}/… and the username can't be changed later.`)) {
+        newUsername = typed
+      }
+    }
+  }
 
   const socialData = {}
   const socials = ['email', 'website', 'instagram', 'facebook', 'twitter', 'linkedin', 'youtube', 'tiktok', 'snapchat', 'google_scholar', 'orcid', 'researchgate']
@@ -461,7 +475,7 @@ async function saveProfileData() {
 
   const updates = {
     display_name: displayName,
-    username: finalUsername,
+    ...(newUsername ? { username: newUsername } : {}),
     profile_photo: photoState.src || null,
     profile_photo_position: JSON.stringify({
       scale: photoState.scale,
@@ -479,7 +493,17 @@ async function saveProfileData() {
 
   if (error) {
     console.error('[Profile] Save failed:', error)
+    if (error.code === '23505') showToast('That username was just taken — please choose another.', 'warning')
     return false
+  }
+  if (newUsername) {
+    profile = { ...(profile || {}), username: newUsername }
+    const usernameEl = document.getElementById('username')
+    if (usernameEl) usernameEl.disabled = true
+    const lockedMsg = document.getElementById('username-locked-msg')
+    if (lockedMsg) lockedMsg.style.display = 'block'
+    const status = document.getElementById('username-status')
+    if (status) { status.textContent = ''; status.className = 'username-status' }
   }
   return true
 }
@@ -493,7 +517,7 @@ async function saveProfile() {
   // Cancel any pending autosave
   if (profileSaver) profileSaver.cancel()
 
-  const ok = await saveProfileData()
+  const ok = await saveProfileData({ explicit: true })
 
   if (!ok) {
     btn.innerHTML = '<i class="fas fa-exclamation-triangle"></i> Save failed'
@@ -756,12 +780,7 @@ function bindEvents() {
         status.className = 'username-status available'
         return
       }
-      const { data } = await supabase
-        .from('profiles')
-        .select('id')
-        .eq('username', val)
-        .limit(1)
-      if (data && data.length > 0) {
+      if (!(await isUsernameAvailable(val))) {
         status.textContent = 'Username is taken'
         status.className = 'username-status taken'
       } else {

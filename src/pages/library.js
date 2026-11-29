@@ -9,6 +9,9 @@ import { navigate } from '../shared/router.js'
 import { compressAndUpload, listUserImages, LINK_IMAGE_SIZE } from '../shared/image-utils.js'
 import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-toggle.js'
 import { showToast } from '../shared/toast.js'
+import { intOr } from '../shared/utils.js'
+import { escapeHtml, sanitizeUrl } from '../shared/security.js'
+import { findDependentLinks, detachDependentLinks, dependentsNotice } from '../shared/link-utils.js'
 import { renderTagChips, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
 
 let user = null
@@ -587,7 +590,7 @@ function openEditLinkModal(linkId) {
   if (tagsEl) tagsEl.innerHTML = renderTagChips(linkTags, { removable: true })
   if (tagInputEl) {
     tagInputEl.innerHTML = ''
-    createTagInput(tagInputEl, allUserTags, linkTags, (tag) => {
+    createTagInput(tagInputEl, () => allUserTags, () => link._pendingTags || [], (tag) => {
       link._pendingTags = normalizeTags([...link._pendingTags, tag])
       if (tagsEl) tagsEl.innerHTML = renderTagChips(link._pendingTags, { removable: true })
       bindModalTagRemove(link, tagsEl)
@@ -633,15 +636,17 @@ function closeModal() {
 // ── Save Link (Create or Update) ──
 async function saveLink() {
   const title = document.getElementById('modal-link-title').value.trim()
-  const url = document.getElementById('modal-link-url').value.trim()
+  const rawUrl = document.getElementById('modal-link-url').value.trim()
+  const url = sanitizeUrl(rawUrl)
   const imageUrl = document.getElementById('modal-link-image').value.trim()
   const collectionId = document.getElementById('modal-link-collection').value
-  const imgPosX = parseInt(document.getElementById('modal-img-pos-x')?.value) || 50
-  const imgPosY = parseInt(document.getElementById('modal-img-pos-y')?.value) || 50
-  const imgScale = parseInt(document.getElementById('modal-img-scale')?.value) || 100
+  const imgPosX = intOr(document.getElementById('modal-img-pos-x')?.value, 50)
+  const imgPosY = intOr(document.getElementById('modal-img-pos-y')?.value, 50)
+  const imgScale = intOr(document.getElementById('modal-img-scale')?.value, 100)
 
   if (!title) { showToast('Please enter a title.', 'warning'); return }
-  if (!url) { showToast('Please enter a URL.', 'warning'); return }
+  if (!rawUrl) { showToast('Please enter a URL.', 'warning'); return }
+  if (!url) { showToast("That doesn't look like a web address. Use something like https://example.com", 'warning'); return }
   if (!collectionId) { showToast('Please select a collection.', 'warning'); return }
 
   // Get tags from pending state
@@ -659,7 +664,8 @@ async function saveLink() {
           image_position: { x: imgPosX, y: imgPosY },
           image_scale: imgScale,
           list_id: collectionId,
-          ...(tags.length > 0 ? { tags } : {}),
+          // send the list whenever the modal managed it, so removing every tag is saved too
+          ...(Array.isArray(editingLink?._pendingTags) ? { tags } : {}),
           updated_at: new Date().toISOString()
         })
         .eq('id', editingLinkId)
@@ -839,7 +845,7 @@ async function addLinkToCollection(linkId, collectionId) {
         image_scale: link.image_scale,
         order_index: maxOrder + 100,
         is_active: true,
-        source_link_id: link.id,
+        source_link_id: (link.use_library_defaults && link.source_link_id) || link.id, // follow the original library link
         use_library_defaults: true,
       })
 
@@ -858,24 +864,31 @@ async function addLinkToCollection(linkId, collectionId) {
 async function bulkDelete() {
   const count = selectedLinkIds.size
   if (count === 0) return
-  if (!confirm(`Delete ${count} selected link${count > 1 ? 's' : ''}? This cannot be undone.`)) return
+  const ids = Array.from(selectedLinkIds)
+  // Scope deletes to only links belonging to user's collections
+  const userCollIds = new Set(collections.map(c => c.id))
+  const validIds = ids.filter(id => {
+    const link = allLinks.find(l => l.id === id)
+    return link && userCollIds.has(link.link_lists?.id || link.list_id)
+  })
+  let dependents = []
+  try { dependents = await findDependentLinks(validIds) } catch (err) { console.warn('Dependent lookup failed:', err) }
+  if (!confirm(`Delete ${count} selected link${count > 1 ? 's' : ''}? This cannot be undone.` + dependentsNotice(dependents))) return
 
   try {
-    const ids = Array.from(selectedLinkIds)
-    // Scope deletes to only links belonging to user's collections
-    const userCollIds = new Set(collections.map(c => c.id))
-    const validIds = ids.filter(id => {
-      const link = allLinks.find(l => l.id === id)
-      return link && userCollIds.has(link.link_lists?.id || link.list_id)
-    })
-    await Promise.all(validIds.map(id => {
+    await detachDependentLinks(validIds, dependents)
+    // Supabase resolves with { error } instead of throwing: only drop rows that really deleted
+    const results = await Promise.all(validIds.map(id => {
       const link = allLinks.find(l => l.id === id)
       const listId = link.link_lists?.id || link.list_id
       return supabase.from('link_items').delete().eq('id', id).eq('list_id', listId)
     }))
-    allLinks = allLinks.filter(l => !selectedLinkIds.has(l.id))
+    const deleted = new Set(validIds.filter((id, i) => !results[i].error))
+    allLinks = allLinks.filter(l => !deleted.has(l.id))
     selectedLinkIds.clear()
     renderLibrary()
+    const failed = results.find(r => r.error)
+    if (failed) throw new Error(`${results.filter(r => r.error).length} of ${results.length} links couldn't be deleted (${failed.error.message})`)
   } catch (error) {
     console.error('Bulk delete failed:', error)
     showToast('Failed to delete: ' + error.message, 'error')
@@ -893,11 +906,16 @@ async function bulkToggleActive() {
 
   try {
     const ids = Array.from(selectedLinkIds)
-    await Promise.all(ids.map(id =>
+    const results = await Promise.all(ids.map(id =>
       supabase.from('link_items').update({ is_active: newState }).eq('id', id)
     ))
-    selectedLinks.forEach(l => { l.is_active = newState })
+    ids.forEach((id, i) => {
+      const l = allLinks.find(x => x.id === id)
+      if (l && !results[i].error) l.is_active = newState
+    })
     renderLibrary()
+    const failed = results.find(r => r.error)
+    if (failed) throw new Error(`${results.filter(r => r.error).length} of ${results.length} links couldn't be updated (${failed.error.message})`)
   } catch (error) {
     console.error('Bulk toggle failed:', error)
     showToast('Failed to toggle: ' + error.message, 'error')
@@ -958,10 +976,11 @@ function bulkMove() {
           image_scale: link.image_scale,
           is_active: true,
           order_index: link.order_index,
-          source_link_id: link.id,
+          source_link_id: (link.use_library_defaults && link.source_link_id) || link.id, // follow the original library link
           use_library_defaults: true,
         }))
-        await supabase.from('link_items').insert(newLinks)
+        const { error: insertError } = await supabase.from('link_items').insert(newLinks)
+        if (insertError) throw insertError
         closeAddToCollectionModal()
         selectedLinkIds.clear()
         await loadAllLinks()
@@ -980,10 +999,13 @@ function bulkMove() {
 async function deleteLink(linkId) {
   const link = allLinks.find(l => l.id === linkId)
   if (!link) return
-  if (!confirm(`Delete "${link.title || 'this link'}"? This cannot be undone.`)) return
+  let dependents = []
+  try { dependents = await findDependentLinks([linkId]) } catch (err) { console.warn('Dependent lookup failed:', err) }
+  if (!confirm(`Delete "${link.title || 'this link'}"? This cannot be undone.` + dependentsNotice(dependents))) return
 
   try {
-    const link = allLinks.find(l => l.id === linkId)
+    // Freeze the current title/image into collections that follow this link
+    await detachDependentLinks([linkId], dependents)
     const listId = link?.link_lists?.id || link?.list_id
     const { error } = await supabase
       .from('link_items')
@@ -1097,11 +1119,6 @@ function openLibraryTagInput(btn, linkId) {
   container.querySelector('.tag-input')?.focus()
 }
 
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}
 
 function truncateUrl(url) {
   try {

@@ -30,3 +30,43 @@ test('unknown slug shows an error instead of a blank page', async ({ page, conte
   await page.goto('/u/drtest/does-not-exist')
   await expect(page.getByText(/Missing Collection|Not Found/)).toBeVisible()
 })
+
+test('malicious theme values and link URLs cannot inject script or markup', async ({ page, context }) => {
+  const payload = 'red"><img src=x onerror="window.__pwned=1">'
+  await mockSupabase(context, {
+    collections: [collection({
+      theme: {
+        backgroundType: 'gradient', gradientText: payload, borderType: 'solid', borderColor: payload,
+        profileTextColor: payload, buttonTextColor: payload, buttonStyle: 'soft" onmouseover="window.__pwned=1',
+      },
+    })],
+    links: [
+      link('aaaaaaaa-0000-4000-8000-00000000000a', 'No Scheme', { url: 'example.com/paper', image_position: { x: '1);background:url(x' } }),
+      link('bbbbbbbb-0000-4000-8000-00000000000b', 'Script Link', { url: 'javascript:window.__pwned=1', order_index: 200 }),
+    ],
+    profile: { id: UID, display_name: 'Dr. Test', username: 'drtest', social_website: 'javascript:window.__pwned=1', social_email: 'me@uni.edu' },
+  })
+  await page.goto('/u/drtest/my-talk')
+  const btns = page.locator('a.public-link-btn')
+  await expect(btns).toHaveCount(2)
+  await expect(btns.nth(0)).toHaveAttribute('href', 'https://example.com/paper') // typed without https://
+  await expect(btns.nth(1)).toHaveAttribute('href', '#')                         // javascript: dropped
+  await btns.nth(1).click()
+  await expect(page.locator('img[src="x"]')).toHaveCount(0)
+  expect(await page.evaluate(() => window.__pwned)).toBeUndefined()
+  // unusable social link hidden; email kept as mailto:
+  await expect(page.locator('.public-social-icon')).toHaveCount(1)
+  await expect(page.locator('.public-social-icon')).toHaveAttribute('href', 'mailto:me@uni.edu')
+  // invalid colours fall back to defaults instead of breaking the page
+  await expect(page.locator('.public-frame')).toHaveCSS('background-color', 'rgb(26, 47, 91)')
+})
+
+test('a link image that fails to load falls back to the link icon (no inline handlers)', async ({ page, context }) => {
+  await mockSupabase(context, {
+    links: [link('aaaaaaaa-0000-4000-8000-00000000000a', 'Broken Image', { image_url: 'https://elsewhere.example/missing.png' })],
+  })
+  await page.goto('/u/drtest/my-talk')
+  await expect(page.locator('.public-link-image i.fa-link')).toBeVisible()
+  const csp = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content')
+  expect(csp).toContain("script-src 'self';")
+})

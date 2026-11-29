@@ -7,12 +7,14 @@ import { supabase } from '../shared/supabase.js'
 import { getParam, goToDashboard, navigate, getPublicUrl } from '../shared/router.js'
 import { renderQRCodeTab as renderQRTab } from '../components/qr-code/qr-tab.js'
 import { renderAnalyticsTab as renderAnalyticsModule } from '../components/analytics/analytics-tab.js'
-import { resolveLibraryDefaults, hasCustomOverrides, getDisplayTitle, getDisplayImageUrl, getDisplayImagePosition, getDisplayImageScale } from '../shared/link-utils.js'
+import { resolveLibraryDefaults, hasCustomOverrides, getDisplayTitle, getDisplayImageUrl, getDisplayImagePosition, getDisplayImageScale, findDependentLinks, detachDependentLinks, dependentsNotice } from '../shared/link-utils.js'
 import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-toggle.js'
 import { compressAndUpload, listUserImages, LINK_IMAGE_SIZE } from '../shared/image-utils.js'
 import { createAutoSaver, registerAutoSaver, flushAll } from '../shared/auto-save.js'
 import { sanitizeSlugInput, slugFromField } from '../shared/slug-utils.js'
 import { showToast } from '../shared/toast.js'
+import { intOr } from '../shared/utils.js'
+import { escapeHtml, sanitizeUrl } from '../shared/security.js'
 import { renderTagChips, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
 
 let user = null
@@ -171,9 +173,17 @@ async function init() {
     capture: () => {
       const visibilityEl = document.getElementById('collection-visibility')
       if (!visibilityEl) return null // settings form not on screen: never fall back to defaults
+      const newPasskey = document.getElementById('collection-passkey')?.value.trim()
+      let visibility = visibilityEl.value || 'public'
+      // "Passkey" with no code would save a collection that is still open to everyone: keep the
+      // current visibility until a code is entered.
+      const needsCode = visibility === 'passkey' && !newPasskey && !collection.passkey_hash
+      const hint = document.getElementById('passkey-hint')
+      if (hint) hint.style.display = needsCode ? 'block' : 'none'
+      if (needsCode) visibility = collection.visibility === 'passkey' ? 'public' : (collection.visibility || 'public')
       return {
-        visibility: visibilityEl.value || 'public',
-        newPasskey: document.getElementById('collection-passkey')?.value.trim(),
+        visibility,
+        newPasskey,
         slug: slugFromField(document.getElementById('collection-slug')?.value ?? '', collection.slug),
       }
     },
@@ -186,13 +196,15 @@ async function init() {
       if (!link) return true // deleted meanwhile; nothing to save
 
       const updates = {
-        url,
         use_library_defaults: useLibraryDefaults,
       }
-      // Only include tags if they exist (column may not exist before migration)
-      if (tags && tags.length > 0) {
-        updates.tags = tags
-      }
+      // Normalize the address ("example.com" → "https://example.com"); while it's still being
+      // typed / not a valid http(s) address, keep the last good URL rather than saving it.
+      const safeUrl = sanitizeUrl(url)
+      if (safeUrl) updates.url = safeUrl
+      else if (!url) updates.url = ''
+      // Always send the tag list when known, so removing the last tag is saved too
+      if (Array.isArray(tags)) updates.tags = tags
 
       if (isCustomizing && !hasSource) {
         updates.custom_overrides = {
@@ -239,9 +251,9 @@ async function init() {
         title: document.getElementById('link-title')?.value.trim(),
         url: urlEl.value.trim(),
         imageUrl: document.getElementById('link-image')?.value.trim(),
-        imgPosX: usingDefaults ? (link.image_position?.x ?? 50) : (parseInt(document.getElementById('link-img-pos-x')?.value) || 50),
-        imgPosY: usingDefaults ? (link.image_position?.y ?? 50) : (parseInt(document.getElementById('link-img-pos-y')?.value) || 50),
-        imgScale: usingDefaults ? (link.image_scale ?? 100) : (parseInt(document.getElementById('link-img-scale')?.value) || 100),
+        imgPosX: usingDefaults ? (link.image_position?.x ?? 50) : (intOr(document.getElementById('link-img-pos-x')?.value, 50)),
+        imgPosY: usingDefaults ? (link.image_position?.y ?? 50) : (intOr(document.getElementById('link-img-pos-y')?.value, 50)),
+        imgScale: usingDefaults ? (link.image_scale ?? 100) : (intOr(document.getElementById('link-img-scale')?.value, 100)),
         hasSource,
         isCustomizing: hasSource ? !link.use_library_defaults : hasCustomOverrides(link),
         usingDefaults,
@@ -597,12 +609,15 @@ function renderDetailsTab(container) {
           <select id="collection-visibility" class="form-select">
             <option value="public" ${visibility === 'public' ? 'selected' : ''}>Public — Anyone with the link</option>
             <option value="private" ${visibility === 'private' ? 'selected' : ''}>Private — Only you</option>
-            <option value="passkey" ${hasPasskey ? 'selected' : ''}>Passkey — Requires a code</option>
+            <option value="passkey" ${hasPasskey || visibility === 'passkey' ? 'selected' : ''}>Passkey — Requires a code</option>
           </select>
         </div>
         <div class="form-group" id="passkey-group" style="display:${hasPasskey || visibility === 'passkey' ? 'block' : 'none'}">
           <label for="collection-passkey">Passkey</label>
           <input type="text" id="collection-passkey" value="" placeholder="${hasPasskey ? '(unchanged — enter new to update)' : 'Enter passkey'}">
+          <p id="passkey-hint" class="field-hint" role="alert" style="display:${visibility === 'passkey' && !hasPasskey ? 'block' : 'none'}; color:#b45309;">
+            Enter a passkey — until you do, the collection stays open to anyone with the link.
+          </p>
         </div>
       </div>
     </div>
@@ -755,8 +770,7 @@ function renderDetailsTab(container) {
   const tagsContainer = container.querySelector('.editor-tags-container')
   const tagInputContainer = document.getElementById('editor-tag-input-container')
   if (tagInputContainer) {
-    const currentTags = (collection.presentation_data || {}).tags || []
-    createTagInput(tagInputContainer, allUserTags, currentTags, async (tag) => {
+    createTagInput(tagInputContainer, () => allUserTags, () => (collection.presentation_data || {}).tags || [], async (tag) => {
       const pd = collection.presentation_data || {}
       pd.tags = normalizeTags([...(pd.tags || []), tag])
       collection.presentation_data = pd
@@ -836,6 +850,14 @@ function renderDetailsTab(container) {
     document.getElementById('delete-link-btn')?.addEventListener('click', () => deleteLink(linkId))
 
     // Auto-save link fields on input/change
+    // Show the normalized address once the field is left (and flag ones that can't be used)
+    document.getElementById('link-url')?.addEventListener('change', (e) => {
+      const raw = e.target.value.trim()
+      if (!raw) return
+      const safe = sanitizeUrl(raw)
+      if (safe && safe !== raw) { e.target.value = safe; linkSaver.trigger() }
+      else if (!safe) showToast("That doesn't look like a web address. Use something like https://example.com", 'warning')
+    })
     ;['link-title', 'link-url', 'link-image'].forEach(id => {
       document.getElementById(id)?.addEventListener('input', () => {
         linkSaver.trigger()
@@ -852,8 +874,7 @@ function renderDetailsTab(container) {
     if (linkTagInputContainer) {
       const link = links.find(l => l.id === linkId)
       if (link) {
-        const currentLinkTags = link.tags || []
-        createTagInput(linkTagInputContainer, allUserTags, currentLinkTags, async (tag) => {
+        createTagInput(linkTagInputContainer, () => allUserTags, () => link.tags || [], async (tag) => {
           link.tags = normalizeTags([...(link.tags || []), tag])
           if (linkTagsDisplay) {
             linkTagsDisplay.innerHTML = renderTagChips(link.tags, { removable: true })
@@ -1005,6 +1026,11 @@ async function saveCollectionSettings() {
       'Continue?'
     )
     if (!confirmed) return
+  }
+
+  if (visibility === 'passkey' && !newPasskey && !collection.passkey_hash) {
+    showToast('Enter a passkey to protect this collection.', 'warning')
+    return
   }
 
   try {
@@ -1168,9 +1194,9 @@ function updateLinkImagePreview() {
   const link = links.find(l => l.id === selectedLinkId)
   if (!link) return
 
-  const x = parseInt(document.getElementById('link-img-pos-x')?.value) || 50
-  const y = parseInt(document.getElementById('link-img-pos-y')?.value) || 50
-  const scale = parseInt(document.getElementById('link-img-scale')?.value) || 100
+  const x = intOr(document.getElementById('link-img-pos-x')?.value, 50)
+  const y = intOr(document.getElementById('link-img-pos-y')?.value, 50)
+  const scale = intOr(document.getElementById('link-img-scale')?.value, 100)
 
   // Update in memory — respect custom overrides mode
   if (hasCustomOverrides(link)) {
@@ -1736,7 +1762,9 @@ async function saveLink(linkId) {
   if (!link) return
 
   const title = document.getElementById('link-title')?.value.trim()
-  const url = document.getElementById('link-url')?.value.trim()
+  const rawUrl = document.getElementById('link-url')?.value.trim()
+  const url = sanitizeUrl(rawUrl)
+  if (rawUrl && !url) { showToast("That doesn't look like a web address. Use something like https://example.com", 'warning'); return }
   const imageUrl = document.getElementById('link-image')?.value.trim()
 
   // Determine which mode this link is in
@@ -1745,9 +1773,9 @@ async function saveLink(linkId) {
   const isCustomizing = hasSource ? !link.use_library_defaults : hasCustom
   const usingDefaults = hasSource && link.use_library_defaults
 
-  const imgPosX = usingDefaults ? (link.image_position?.x ?? 50) : (parseInt(document.getElementById('link-img-pos-x')?.value) || 50)
-  const imgPosY = usingDefaults ? (link.image_position?.y ?? 50) : (parseInt(document.getElementById('link-img-pos-y')?.value) || 50)
-  const imgScale = usingDefaults ? (link.image_scale ?? 100) : (parseInt(document.getElementById('link-img-scale')?.value) || 100)
+  const imgPosX = usingDefaults ? (link.image_position?.x ?? 50) : (intOr(document.getElementById('link-img-pos-x')?.value, 50))
+  const imgPosY = usingDefaults ? (link.image_position?.y ?? 50) : (intOr(document.getElementById('link-img-pos-y')?.value, 50))
+  const imgScale = usingDefaults ? (link.image_scale ?? 100) : (intOr(document.getElementById('link-img-scale')?.value, 100))
 
   try {
     const updates = {
@@ -1801,11 +1829,13 @@ async function saveAsNewLibraryLink(linkId) {
 
   // Get current form values (the customized version)
   const title = document.getElementById('link-title')?.value.trim()
-  const url = document.getElementById('link-url')?.value.trim()
+  const rawUrl = document.getElementById('link-url')?.value.trim()
+  const url = sanitizeUrl(rawUrl)
+  if (rawUrl && !url) { showToast("That doesn't look like a web address. Use something like https://example.com", 'warning'); return }
   const imageUrl = document.getElementById('link-image')?.value.trim()
-  const imgPosX = parseInt(document.getElementById('link-img-pos-x')?.value) || 50
-  const imgPosY = parseInt(document.getElementById('link-img-pos-y')?.value) || 50
-  const imgScale = parseInt(document.getElementById('link-img-scale')?.value) || 100
+  const imgPosX = intOr(document.getElementById('link-img-pos-x')?.value, 50)
+  const imgPosY = intOr(document.getElementById('link-img-pos-y')?.value, 50)
+  const imgScale = intOr(document.getElementById('link-img-scale')?.value, 100)
 
   if (!title) { showToast('Please enter a title.', 'warning'); return }
   if (!url) { showToast('Please enter a URL.', 'warning'); return }
@@ -1847,9 +1877,14 @@ async function saveAsNewLibraryLink(linkId) {
 
 async function deleteLink(linkId) {
   const link = links.find(l => l.id === linkId)
-  if (!link || !confirm(`Delete "${link.title || 'this link'}"?`)) return
+  if (!link) return
+  let dependents = []
+  try { dependents = await findDependentLinks([linkId]) } catch (err) { console.warn('Dependent lookup failed:', err) }
+  if (!confirm(`Delete "${getDisplayTitle(link) || 'this link'}"?` + dependentsNotice(dependents))) return
 
   try {
+    // Freeze the current title/image into collections that follow this link
+    await detachDependentLinks([linkId], dependents)
     const { error } = await supabase.from('link_items').delete().eq('id', linkId).eq('list_id', collection.id)
     if (error) throw error
 
@@ -1884,6 +1919,7 @@ async function toggleLinkActive(linkId) {
     renderPreview()
   } catch (error) {
     console.error('Failed to toggle link:', error)
+    showToast("Couldn't change the link's visibility: " + (error.message || 'please try again'), 'error')
   }
 }
 
@@ -1905,11 +1941,13 @@ function closeNewLinkModal() {
 
 async function saveNewLink() {
   const title = document.getElementById('new-link-title')?.value.trim()
-  const url = document.getElementById('new-link-url')?.value.trim()
+  const rawUrl = document.getElementById('new-link-url')?.value.trim()
+  const url = sanitizeUrl(rawUrl)
   const imageUrl = document.getElementById('new-link-image')?.value.trim()
 
   if (!title) { showToast('Please enter a title.', 'warning'); return }
-  if (!url) { showToast('Please enter a URL.', 'warning'); return }
+  if (!rawUrl) { showToast('Please enter a URL.', 'warning'); return }
+  if (!url) { showToast("That doesn't look like a web address. Use something like https://example.com", 'warning'); return }
 
   try {
     const maxOrder = links.reduce((max, l) => Math.max(max, l.order_index || 0), 0)
@@ -2027,7 +2065,8 @@ async function addExistingLink(sourceLinkId) {
         image_scale: sourceLink.image_scale || null,
         order_index: maxOrder + 100,
         is_active: true,
-        source_link_id: sourceLinkId,
+        // follow the original library link (resolution only looks one hop up)
+        source_link_id: (sourceLink.use_library_defaults && sourceLink.source_link_id) || sourceLinkId,
         use_library_defaults: true
       })
       .select()
@@ -2177,14 +2216,18 @@ function initDragAndDrop() {
       renderPreview()
 
       try {
-        await Promise.all(links.map(link =>
+        // Supabase resolves with { error } instead of throwing, so check every result
+        const results = await Promise.all(links.map(link =>
           supabase
             .from('link_items')
             .update({ order_index: link.order_index })
             .eq('id', link.id)
         ))
+        const failed = results.find(r => r.error)
+        if (failed) throw failed.error
       } catch (error) {
         console.error('Failed to save order:', error)
+        showToast("Couldn't save the new link order — reload the page and try again.", 'error')
       }
     })
   })
@@ -2206,9 +2249,9 @@ function getThemeFromForm() {
     backgroundColor: document.getElementById('theme-bg-color')?.value || '#ffffff',
     gradientText: document.getElementById('theme-gradient')?.value || '',
     backgroundImage: bgType === 'image' ? (collection._pendingBgImage || (collection.theme || {}).backgroundImage || '') : '',
-    backgroundImageX: parseInt(document.getElementById('bg-pos-x')?.value) || 50,
-    backgroundImageY: parseInt(document.getElementById('bg-pos-y')?.value) || 50,
-    backgroundImageScale: parseInt(document.getElementById('bg-pos-scale')?.value) || 100,
+    backgroundImageX: intOr(document.getElementById('bg-pos-x')?.value, 50),
+    backgroundImageY: intOr(document.getElementById('bg-pos-y')?.value, 50),
+    backgroundImageScale: intOr(document.getElementById('bg-pos-scale')?.value, 100),
     profileTextColor: textColor,
     presentationTextColor: textColor,
     textColor: textColor,             // v0.6.7 backward compat — must overwrite stale values
@@ -2289,6 +2332,8 @@ async function loadSavedThemes() {
           collection.theme = { ...collection.theme, ...theme.theme_data }
           renderPreview()
           renderAppearanceTab(document.getElementById('tab-content'))
+          themeSaver?.trigger() // the form now shows the applied theme; save it
+          showToast(`Applied "${theme.name || 'theme'}"`, 'success')
         }
       })
     })
@@ -2425,11 +2470,6 @@ function bindEvents() {
 }
 
 // ── Helpers ──
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}
 
 function truncateUrl(url) {
   try {

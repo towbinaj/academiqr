@@ -4,12 +4,8 @@
  * Data sourced from page_views and link_clicks tables.
  */
 import { supabase } from '../../shared/supabase.js'
+import { escapeHtml } from '../../shared/security.js'
 
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}
 
 const PLATFORM_NAMES = {
   instagram: 'Instagram',

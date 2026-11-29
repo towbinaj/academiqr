@@ -5,6 +5,7 @@
  */
 import { supabase } from '../shared/supabase.js'
 import { resolveLibraryDefaults, getDisplayTitle, getDisplayImageUrl, getDisplayImagePosition, getDisplayImageScale } from '../shared/link-utils.js'
+import { escapeHtml, clampNumber, sanitizeCSSColor, sanitizeCSSGradient, sanitizeCSSUrl, sanitizeUrl, sanitizeEmailHref } from '../shared/security.js'
 
 const root = document.getElementById('public-root')
 
@@ -14,12 +15,6 @@ const root = document.getElementById('public-root')
 const IS_PREVIEW = new URLSearchParams(location.search).get('preview') === '1' && window.parent !== window
 
 // ── Helpers ──
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}
-
 function formatDate(dateStr) {
   try {
     const d = new Date(dateStr + 'T00:00:00')
@@ -84,6 +79,9 @@ function setMetaTags(collection, profile) {
 }
 
 function imageStyleAttrs(x = 50, y = 50, scale = 100) {
+  x = clampNumber(x, 0, 100, 50)
+  y = clampNumber(y, 0, 100, 50)
+  scale = clampNumber(scale, 10, 500, 100)
   const fit = scale < 100 ? 'contain' : 'cover'
   return `object-fit: ${fit}; object-position: ${x}% ${y}%; transform: scale(${scale / 100}); transform-origin: ${x}% ${y}%;`
 }
@@ -117,6 +115,8 @@ function normalizeTheme(raw) {
     try { raw = JSON.parse(raw) } catch { return { ...defaults } }
   }
 
+  if (!raw || typeof raw !== 'object') return { ...defaults }
+
   const borderOn = raw.borderEnabled !== undefined ? !!raw.borderEnabled : raw.gradientBorderEnabled !== undefined ? !!raw.gradientBorderEnabled : true
 
   return {
@@ -139,6 +139,30 @@ function normalizeTheme(raw) {
     borderStyle: ['thin', 'fill', 'thick'].includes(raw.borderStyle) ? raw.borderStyle : 'fill',
     borderColor: raw.borderColor || '#1A2F5B',
     borderGradient: raw.borderGradient || raw.borderGradientText || '',
+  }
+}
+
+// Theme values end up inside style="…" attributes, and anyone can write any theme JSON to their
+// own collection through the API — so every value is validated here, at render time.
+function sanitizeTheme(t) {
+  const color = (v, d) => sanitizeCSSColor(v) || d
+  return {
+    ...t,
+    backgroundType: ['solid', 'gradient', 'image'].includes(t.backgroundType) ? t.backgroundType : 'solid',
+    backgroundColor: color(t.backgroundColor, '#ffffff'),
+    gradientText: sanitizeCSSGradient(t.gradientText),
+    backgroundImage: sanitizeCSSUrl(t.backgroundImage),
+    backgroundImageX: clampNumber(t.backgroundImageX, 0, 100, 50),
+    backgroundImageY: clampNumber(t.backgroundImageY, 0, 100, 50),
+    backgroundImageScale: clampNumber(t.backgroundImageScale, 10, 1000, 100),
+    profileTextColor: color(t.profileTextColor, '#1A2F5B'),
+    presentationTextColor: color(t.presentationTextColor, '#1A2F5B'),
+    buttonTextColor: color(t.buttonTextColor, '#000000'),
+    buttonBackgroundColor: color(t.buttonBackgroundColor, '#1A2F5B'),
+    buttonStyle: ['soft', 'solid', 'outline'].includes(t.buttonStyle) ? t.buttonStyle : 'soft',
+    borderType: t.borderType === 'gradient' ? 'gradient' : 'solid',
+    borderColor: color(t.borderColor, '#1A2F5B'),
+    borderGradient: sanitizeCSSGradient(t.borderGradient),
   }
 }
 
@@ -255,7 +279,7 @@ function btnInlineStyle(theme) {
 
 // ── Render Page ──
 function renderPage(collection, links, profile) {
-  const nt = normalizeTheme(collection.theme)
+  const nt = sanitizeTheme(normalizeTheme(collection.theme))
   const pd = collection.presentation_data || {}
   const p = profile || {}
 
@@ -297,9 +321,9 @@ function renderPage(collection, links, profile) {
         : p.profile_photo_position
     } catch { /* defaults */ }
   }
-  const scaleVal = (photoPosition.scale || 100) / 100
-  const panX = ((photoPosition.x || 50) - 50) * -1
-  const panY = ((photoPosition.y || 50) - 50) * -1
+  const scaleVal = clampNumber(photoPosition?.scale || 100, 10, 1000, 100) / 100
+  const panX = (clampNumber(photoPosition?.x, 0, 100, 50) - 50) * -1
+  const panY = (clampNumber(photoPosition?.y, 0, 100, 50) - 50) * -1
 
   // Social links
   const allSocials = [
@@ -330,10 +354,14 @@ function renderPage(collection, links, profile) {
     for (const s of allSocials) {
       if (!ordered.includes(s)) ordered.push(s)
     }
-    socials = ordered.filter(s => p[s.key]?.trim())
+    socials = ordered
   } else {
-    socials = allSocials.filter(s => p[s.key]?.trim())
+    socials = allSocials
   }
+  // Only show socials whose value is a usable link (email → mailto:, everything else http(s)).
+  socials = socials
+    .map(s => ({ ...s, href: s.key === 'social_email' ? sanitizeEmailHref(p[s.key]) : sanitizeUrl(p[s.key]) }))
+    .filter(s => s.href)
 
   // Presentation data
   const title = pd.title || ''
@@ -349,8 +377,8 @@ function renderPage(collection, links, profile) {
 
   root.innerHTML = `
     <div class="public-wrapper">
-      <div class="public-frame${frameClass}" style="${frameStyle}">
-        <div class="public-screen" style="${bgStyle}">
+      <div class="public-frame${frameClass}" style="${escapeHtml(frameStyle)}">
+        <div class="public-screen" style="${escapeHtml(bgStyle)}">
 
           <!-- Header -->
           <div class="public-header">
@@ -359,7 +387,7 @@ function renderPage(collection, links, profile) {
                 <div class="public-avatar">
                   <img src="${escapeHtml(photoSrc)}" alt="Profile" fetchpriority="high" decoding="async"
                        style="transform: translate(${panX}%, ${panY}%) scale(${scaleVal}); transform-origin: center center;"
-                       onerror="this.parentElement.style.display='none'">
+                       data-hide-parent-on-error>
                 </div>
               ` : ''}
               <div class="public-name-section">
@@ -367,8 +395,7 @@ function renderPage(collection, links, profile) {
                 ${socials.length > 0 ? `
                   <div class="public-socials">
                     ${socials.map(s => {
-                      const href = s.prefix + (p[s.key] || '')
-                      return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"
+                      return `<a href="${escapeHtml(s.href)}" target="_blank" rel="noopener noreferrer"
                                  class="public-social-icon ${s.key}" title="${s.key.replace('social_', '')}">
                                 <i class="${s.fab ? 'fab' : 'fas'} ${s.icon}"></i>
                               </a>`
@@ -397,17 +424,17 @@ function renderPage(collection, links, profile) {
               const sc = getDisplayImageScale(link)
               const imgStyle = imageStyleAttrs(pos.x, pos.y, sc)
               const linkImgUrl = getDisplayImageUrl(link)
+              const linkHref = sanitizeUrl(link.url) || '#'
               const linkTitle = getDisplayTitle(link) || 'Untitled'
 
               return `
-                <a href="${escapeHtml(link.url || '#')}" target="_blank" rel="noopener noreferrer"
-                   class="public-link-btn ${nt.buttonStyle}" style="${btnInlineStyle(nt)}" data-link-id="${link.id}">
+                <a href="${escapeHtml(linkHref)}" target="_blank" rel="noopener noreferrer"
+                   class="public-link-btn ${nt.buttonStyle}" style="${escapeHtml(btnInlineStyle(nt))}" data-link-id="${escapeHtml(link.id)}">
                   ${linkImgUrl ? `
                     <div class="public-link-image-wrapper">
                       <div class="public-link-image">
                         <img src="${escapeHtml(linkImgUrl)}" alt="" loading="lazy" decoding="async"
-                             style="${imgStyle}"
-                             onerror="this.parentElement.innerHTML='<i class=\\'fas fa-link\\' style=\\'color:#6b7280\\'></i>'">
+                             style="${escapeHtml(imgStyle)}" data-link-icon-on-error>
                       </div>
                     </div>
                   ` : ''}
@@ -425,6 +452,16 @@ function renderPage(collection, links, profile) {
       </div>
     </div>
   `
+
+  // Image fallbacks (no inline onerror= handlers: the page's CSP doesn't allow inline script)
+  const onImgError = (img, fn) => {
+    if (img.complete && img.naturalWidth === 0 && img.src) fn()
+    else img.addEventListener('error', fn, { once: true })
+  }
+  root.querySelectorAll('img[data-hide-parent-on-error]').forEach(img =>
+    onImgError(img, () => { img.parentElement.style.display = 'none' }))
+  root.querySelectorAll('img[data-link-icon-on-error]').forEach(img =>
+    onImgError(img, () => { img.parentElement.innerHTML = '<i class="fas fa-link" style="color:#6b7280"></i>' }))
 
   // ── Track link clicks ──
   root.querySelectorAll('.public-link-btn').forEach(btn => {

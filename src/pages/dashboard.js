@@ -2,7 +2,7 @@
  * Dashboard Page — Collection cards grid
  * Features: search across collection + link fields, drag-and-drop reorder via handle
  */
-import { requireAuth, signOut } from '../shared/auth.js'
+import { requireAuth, signOut, isUsernameAvailable } from '../shared/auth.js'
 import { supabase } from '../shared/supabase.js'
 import { goToEditor, navigate } from '../shared/router.js'
 import Sortable from 'sortablejs'
@@ -10,6 +10,8 @@ import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-t
 import { showToast } from '../shared/toast.js'
 import { renderTagChips, normalizeTag, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
 import { slugify } from '../shared/slug-utils.js'
+import { escapeHtml } from '../shared/security.js'
+import { findDependentLinks, detachDependentLinks } from '../shared/link-utils.js'
 
 let user = null
 let collections = []
@@ -93,8 +95,7 @@ async function checkUsernameOnboarding() {
       status.style.color = '#64748b'
       clearTimeout(timeout)
       timeout = setTimeout(async () => {
-        const { data } = await supabase.from('profiles').select('id').eq('username', val).limit(1)
-        if (data && data.length > 0) {
+        if (!(await isUsernameAvailable(val))) {
           status.textContent = 'Username is taken'
           status.style.color = '#ef4444'
         } else {
@@ -555,15 +556,19 @@ async function handleReorderEnd() {
   collections = reordered
 
   try {
-    await Promise.all(collections.map((c, i) => {
+    // Supabase resolves with { error } instead of throwing, so check every result
+    const results = await Promise.all(collections.map((c, i) => {
       c.order_index = (i + 1) * 100
       return supabase
         .from('link_lists')
         .update({ order_index: c.order_index })
         .eq('id', c.id)
     }))
+    const failed = results.find(r => r.error)
+    if (failed) throw failed.error
   } catch (error) {
     console.error('Failed to save order:', error)
+    showToast("Couldn't save the new collection order — reload the page and try again.", 'error')
   }
 }
 
@@ -575,7 +580,13 @@ function generateSlug(title) {
   return slug ? `${slug}-${Math.random().toString(36).substring(2, 6)}` : crypto.randomUUID().substring(0, 8)
 }
 
+let creatingCollection = false // a double-click used to create two collections
+
 async function createNewCollection() {
+  if (creatingCollection) return
+  creatingCollection = true
+  const btns = document.querySelectorAll('#new-collection-btn, #empty-create-btn')
+  btns.forEach(b => { b.disabled = true })
   const minOrder = collections.reduce((min, c) => Math.min(min, c.order_index ?? 0), 0)
 
   try {
@@ -594,10 +605,12 @@ async function createNewCollection() {
       .single()
 
     if (error) throw error
-    goToEditor(data.id)
+    goToEditor(data.id) // leaving the page; keep the button disabled
   } catch (error) {
     console.error('Failed to create collection:', error)
     showToast('Failed to create collection: ' + error.message, 'error')
+    creatingCollection = false
+    btns.forEach(b => { b.disabled = false })
   }
 }
 
@@ -621,6 +634,9 @@ async function duplicateCollection(id) {
         socials: original.socials,
         layout: original.layout,
         visibility: original.visibility,
+        // Without this the copy of a passkey-protected collection was public
+        passkey_hash: original.passkey_hash ?? null,
+        qr_code_data: original.qr_code_data ?? null,
         presentation_data: {
           ...original.presentation_data,
           title: (original.presentation_data?.title || 'Untitled') + ' (Copy)'
@@ -632,11 +648,13 @@ async function duplicateCollection(id) {
 
     if (error) throw error
 
-    // Also duplicate links
-    const { data: links } = await supabase
+    // Also duplicate links — keeping their library connection, per-collection customizations,
+    // image framing and tags. A library (source) link becomes a linked copy that follows it.
+    const { data: links, error: linksError } = await supabase
       .from('link_items')
       .select('*')
       .eq('list_id', id)
+    if (linksError) throw linksError
 
     if (links && links.length > 0) {
       const newLinks = links.map(link => ({
@@ -644,10 +662,19 @@ async function duplicateCollection(id) {
         title: link.title,
         url: link.url,
         image_url: link.image_url,
+        image_position: link.image_position ?? null,
+        image_scale: link.image_scale ?? null,
         order_index: link.order_index,
-        is_active: link.is_active
+        is_active: link.is_active,
+        tags: link.tags ?? [],
+        custom_overrides: link.custom_overrides ?? null,
+        source_link_id: link.source_link_id || link.id,
+        use_library_defaults: link.source_link_id ? !!link.use_library_defaults : true,
       }))
-      await supabase.from('link_items').insert(newLinks)
+      const { error: insertError } = await supabase.from('link_items').insert(newLinks)
+      if (insertError) {
+        showToast(`The collection was copied, but its links couldn't be: ${insertError.message}`, 'error')
+      }
     }
 
     await loadCollections()
@@ -664,9 +691,22 @@ async function deleteCollection(id) {
   if (!collection) return
 
   const name = collection.presentation_data?.title || 'Untitled Collection'
-  if (!confirm(`Delete "${name}"? This will also delete all links in this collection. This cannot be undone.`)) return
+  let linkIds = []
+  let dependents = []
+  try {
+    const { data } = await supabase.from('link_items').select('id').eq('list_id', id)
+    linkIds = (data || []).map(l => l.id)
+    dependents = await findDependentLinks(linkIds)
+  } catch (err) { console.warn('Dependent lookup failed:', err) }
+  const others = new Set(dependents.map(d => d.list_id)).size
+  const notice = others
+    ? `\n\n${others} other collection${others > 1 ? 's use' : ' uses'} links from this one — ${others > 1 ? 'they' : 'it'} will keep a copy of those links as they are now.`
+    : ''
+  if (!confirm(`Delete "${name}"? This will also delete all links in this collection. This cannot be undone.` + notice)) return
 
   try {
+    // Freeze current titles/images into other collections that follow links from this one
+    await detachDependentLinks(linkIds, dependents)
     const { error } = await supabase
       .from('link_lists')
       .delete()
@@ -684,11 +724,6 @@ async function deleteCollection(id) {
 }
 
 // ── Helpers ──
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}
 
 // ── Start ──
 init()

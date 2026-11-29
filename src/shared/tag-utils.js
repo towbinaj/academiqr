@@ -3,6 +3,7 @@
  * Tags are user-defined labels applied to collections and links.
  * All tags share one pool for autocomplete.
  */
+import { escapeHtml } from './security.js'
 
 const MAX_TAG_LENGTH = 30
 const MAX_TAGS_PER_ITEM = 10
@@ -150,7 +151,13 @@ export function createTagInput(container, allTags, currentTags, onAdd) {
   document.body.appendChild(suggestions)
 
   const input = wrapper.querySelector('.tag-input')
-  let currentTagSet = new Set(currentTags.map(t => t.toLowerCase()))
+  // allTags / currentTags may be getter functions so the input always sees the latest lists
+  // (tags removed elsewhere can be re-added; autocomplete fills in once tags have loaded).
+  let currentTagSet = new Set((typeof currentTags === 'function' ? [] : currentTags).map(t => t.toLowerCase()))
+  const tagSet = () => typeof currentTags === 'function'
+    ? new Set((currentTags() || []).map(t => t.toLowerCase()))
+    : currentTagSet
+  const getAllTags = () => (typeof allTags === 'function' ? allTags() : allTags) || []
 
   function positionSuggestions() {
     const rect = input.getBoundingClientRect()
@@ -179,8 +186,9 @@ export function createTagInput(container, allTags, currentTags, onAdd) {
       return
     }
 
-    const matches = allTags
-      .filter(t => t.includes(val) && !currentTagSet.has(t))
+    const current = tagSet()
+    const matches = getAllTags()
+      .filter(t => t.includes(val) && !current.has(t))
       .slice(0, 5)
 
     if (matches.length === 0) {
@@ -197,8 +205,9 @@ export function createTagInput(container, allTags, currentTags, onAdd) {
 
   function addTag(raw) {
     const tag = normalizeTag(raw)
-    if (!tag || currentTagSet.has(tag)) return
-    if (currentTagSet.size >= MAX_TAGS_PER_ITEM) return
+    const current = tagSet()
+    if (!tag || current.has(tag)) return
+    if (current.size >= MAX_TAGS_PER_ITEM) return
     currentTagSet.add(tag)
     input.value = ''
     suggestions.style.display = 'none'
@@ -223,8 +232,14 @@ export function createTagInput(container, allTags, currentTags, onAdd) {
     if (item) addTag(item.dataset.tag)
   })
 
-  // Close suggestions on outside click
+  // Close suggestions on outside click. If the input has been removed by a re-render, clean up
+  // the body-level suggestions box and this listener instead of leaking them.
   function handleOutsideClick(e) {
+    if (!wrapper.isConnected) {
+      document.removeEventListener('click', handleOutsideClick)
+      suggestions.remove()
+      return
+    }
     if (!wrapper.contains(e.target) && !suggestions.contains(e.target)) {
       suggestions.style.display = 'none'
     }
@@ -243,11 +258,6 @@ export function createTagInput(container, allTags, currentTags, onAdd) {
   }
 }
 
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}
 
 function escapeAttr(str) {
   return str.replace(/"/g, '&quot;').replace(/'/g, '&#39;')

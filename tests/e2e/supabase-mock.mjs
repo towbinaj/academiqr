@@ -22,7 +22,7 @@ export const collection = (extra = {}) => ({
 
 /**
  * @param {import('@playwright/test').BrowserContext} context
- * @param {{ signedIn?: boolean, collections?: object[], links?: object[], profile?: object, authError?: boolean }} data
+ * @param {{ signedIn?: boolean, collections?: object[], links?: object[], profile?: object, themes?: object[], authError?: boolean }} data
  * @returns {{ writes: Array<{method: string, table: string, query: string, body: any}> }}
  */
 export async function mockSupabase(context, data = {}) {
@@ -52,6 +52,10 @@ export async function mockSupabase(context, data = {}) {
       writes.push({ method: 'UPLOAD', table: 'storage', query: key, body: null })
       return json({ Key: key, Id: 'mock-upload' })
     }
+    if (url.pathname === '/rest/v1/rpc/username_available') {
+      const { name } = JSON.parse(req.postData() || '{}')
+      return json(name !== profile.username)
+    }
     if (url.pathname === '/functions/v1/rate-limit-check') return json({ allowed: true, isLocked: false, remainingTime: 0 })
 
     if (method !== 'GET' && method !== 'HEAD') {
@@ -65,7 +69,17 @@ export async function mockSupabase(context, data = {}) {
     const eq = (col) => url.searchParams.get(col)?.replace(/^eq\./, '')
     let rows = []
     if (table === 'link_lists') rows = collections.filter(c => (!eq('id') || c.id === eq('id')) && (!eq('slug') || c.slug === eq('slug')))
-    else if (table === 'link_items') rows = links.filter(l => !eq('list_id') || l.list_id === eq('list_id'))
+    else if (table === 'link_items') {
+      // eq.<v> and in.(a,b) filters on list_id / id / source_link_id
+      const match = (row, col) => {
+        const f = url.searchParams.get(col)
+        if (!f) return true
+        if (f.startsWith('in.(')) return f.slice(4, -1).split(',').map(v => v.replace(/^"|"$/g, '')).includes(row[col])
+        return row[col] === f.replace(/^eq\./, '')
+      }
+      rows = links.filter(l => ['list_id', 'id', 'source_link_id'].every(c => match(l, c)))
+    }
+    else if (table === 'user_themes') rows = data.themes ?? []
     else if (table === 'profiles') rows = (!eq('username') || profile.username === eq('username')) ? [profile] : []
     if (single) return rows.length ? json(rows[0]) : json({ code: 'PGRST116', message: 'no rows' }, 406)
     return json(rows)

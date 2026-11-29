@@ -88,3 +88,13 @@ export function clearPersistentLogin() {
     localStorage.removeItem('academiq_login_time')
   } catch { /* ignore */ }
 }
+
+/**
+ * parseInt with a default only for non-numbers (unlike `parseInt(v) || d`, a slider at 0 stays 0).
+ * @param {string|number|undefined} value
+ * @param {number} fallback
+ */
+export function intOr(value, fallback) {
+  const n = parseInt(value, 10)
+  return Number.isNaN(n) ? fallback : n
+}
