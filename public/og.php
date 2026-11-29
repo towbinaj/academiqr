@@ -145,17 +145,25 @@ $ownerName = '';
 $conference = '';
 $eventDate = '';
 $linkItems = [];
+$found = false;      // unknown URLs get a real 404 + noindex (they used to be indexed as 200s)
+$protected = false;  // private / passkey collections: no links listed, not indexed
 
 if ($collectionId) {
     // Fetch collection
-    $collections = supabase_get('link_lists?id=eq.' . rawurlencode($collectionId) . '&select=presentation_data,owner_id');
+    $collections = supabase_get('link_lists?id=eq.' . rawurlencode($collectionId) . '&select=presentation_data,owner_id,visibility,passkey_hash');
 
     if ($collections && count($collections) > 0) {
+        $found = true;
         $coll = $collections[0];
+        $protected = ($coll['visibility'] ?? 'public') !== 'public' || !empty($coll['passkey_hash']);
         $pd = $coll['presentation_data'] ?? [];
         $ogTitle = $pd['title'] ?? 'AcademiQR Collection';
         $conference = $pd['conference'] ?? '';
-        $eventDate = $pd['event_date'] ?? '';
+        $eventDate = $pd['date'] ?? $pd['event_date'] ?? ''; // the app stores presentation_data.date
+        if ($eventDate !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $eventDate)) {
+            $ts = strtotime($eventDate);
+            if ($ts !== false) $eventDate = date('F j, Y', $ts);
+        }
 
         $parts = [];
 
@@ -176,8 +184,8 @@ if ($collectionId) {
         if (!empty($conference)) $parts[] = $conference;
         $ogDescription = count($parts) > 0 ? $ogTitle . ' — ' . implode(' • ', $parts) : $ogTitle;
 
-        // Fetch link items for search engine rendering
-        if ($isSearchEngine) {
+        // Fetch link items for search engine rendering (never for protected collections)
+        if ($isSearchEngine && !$protected) {
             $linkItems = load_link_items($collectionId);
         }
     }
@@ -187,7 +195,16 @@ $ogTitle = htmlspecialchars($ogTitle, ENT_QUOTES, 'UTF-8');
 $ogDescription = htmlspecialchars($ogDescription, ENT_QUOTES, 'UTF-8');
 $ogImage = htmlspecialchars($ogImage, ENT_QUOTES, 'UTF-8');
 $ogUrl = htmlspecialchars('https://academiqr.com' . $_SERVER['REQUEST_URI'], ENT_QUOTES, 'UTF-8');
-$canonicalUrl = $ogUrl;
+// Short URLs: canonical without any query string (tracking params etc.); legacy
+// public.html?collection= URLs need their query.
+$canonicalUrl = $username !== null
+    ? htmlspecialchars('https://academiqr.com' . $path, ENT_QUOTES, 'UTF-8')
+    : $ogUrl;
+$noindex = !$found || $protected;
+if (!$found) {
+    http_response_code(404);
+    $ogTitle = 'Collection not found';
+}
 
 // --- Search Engine Bot: Full SSR HTML ---
 if ($isSearchEngine) {
@@ -235,6 +252,9 @@ if ($isSearchEngine) {
   <title><?= $ogTitle ?> | AcademiQR</title>
   <meta name="description" content="<?= $ogDescription ?>">
   <link rel="canonical" href="<?= $canonicalUrl ?>">
+<?php if ($noindex): ?>
+  <meta name="robots" content="noindex">
+<?php endif; ?>
 
   <!-- Open Graph -->
   <meta property="og:title" content="<?= $ogTitle ?>">

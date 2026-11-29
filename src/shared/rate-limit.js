@@ -14,12 +14,14 @@ const STORAGE_KEY = 'academiq_rate_limit'
 
 // ── Client-Side Rate Limiting ──
 
+// Lockouts are per email (lockouts[email] = until). One shared lockoutUntil used to lock
+// everyone on a shared conference / lab computer after one person's failed attempts.
 function getData() {
   try {
-    const data = localStorage.getItem(STORAGE_KEY)
-    return data ? JSON.parse(data) : { attempts: [], lockoutUntil: null }
+    const data = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null') || {}
+    return { attempts: Array.isArray(data.attempts) ? data.attempts : [], lockouts: data.lockouts || {} }
   } catch {
-    return { attempts: [], lockoutUntil: null }
+    return { attempts: [], lockouts: {} }
   }
 }
 
@@ -32,18 +34,19 @@ function saveData(data) {
 }
 
 /**
- * Check if the account is currently locked out
+ * Is sign-in for this email currently locked out (on this browser)?
+ * @param {string} [email]
  * @returns {{ locked: boolean, remainingTime: number }}
  */
-export function isLockedOut() {
+export function isLockedOut(email) {
+  if (!email) return { locked: false, remainingTime: 0 }
+  const key = email.toLowerCase()
   const data = getData()
-  if (data.lockoutUntil) {
+  const until = data.lockouts[key]
+  if (until) {
     const now = Date.now()
-    if (now < data.lockoutUntil) {
-      return { locked: true, remainingTime: data.lockoutUntil - now }
-    }
-    // Lockout expired
-    data.lockoutUntil = null
+    if (now < until) return { locked: true, remainingTime: until - now }
+    delete data.lockouts[key] // expired
     saveData(data)
   }
   return { locked: false, remainingTime: 0 }
@@ -70,7 +73,7 @@ export function recordFailedAttempt(email) {
     a => a.email === email.toLowerCase()
   )
   if (recentForEmail.length >= CONFIG.maxAttempts) {
-    data.lockoutUntil = now + CONFIG.lockoutDuration
+    data.lockouts[email.toLowerCase()] = now + CONFIG.lockoutDuration
   }
 
   saveData(data)
@@ -85,7 +88,7 @@ export function clearRateLimit(email) {
   data.attempts = data.attempts.filter(
     a => a.email !== email.toLowerCase()
   )
-  data.lockoutUntil = null
+  delete data.lockouts[email.toLowerCase()]
   saveData(data)
 }
 

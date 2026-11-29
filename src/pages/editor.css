@@ -1970,14 +1970,15 @@ select:focus {
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
     z-index: 201;
   }
-  .preview-overlay .editor-preview-mockup {
-    max-height: 80vh;
+  .preview-overlay:has(.preview-overlay-frame) {
+    padding: 0;
+    background: #f1f5f9;
+  }
+  .preview-overlay-frame {
     width: 100%;
-    max-width: 390px;
-    border-radius: 24px;
-    overflow-y: auto;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
-    -webkit-overflow-scrolling: touch;
+    height: 100%;
+    border: 0;
+    display: block;
   }
 
   /* Preview FAB */

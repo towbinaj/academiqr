@@ -22,7 +22,7 @@ export const collection = (extra = {}) => ({
 
 /**
  * @param {import('@playwright/test').BrowserContext} context
- * @param {{ signedIn?: boolean, collections?: object[], links?: object[], profile?: object, themes?: object[], authError?: boolean }} data
+ * @param {{ signedIn?: boolean, collections?: object[], links?: object[], profile?: object, themes?: object[], pageViews?: object[], linkClicks?: object[], tokenError?: object }} data
  * @returns {{ writes: Array<{method: string, table: string, query: string, body: any}> }}
  */
 export async function mockSupabase(context, data = {}) {
@@ -41,7 +41,7 @@ export async function mockSupabase(context, data = {}) {
     if (method === 'OPTIONS') return route.fulfill({ status: 200, headers: cors })
 
     if (url.pathname === '/auth/v1/user') return data.signedIn ? json(user) : json({ message: 'no session' }, 401)
-    if (url.pathname === '/auth/v1/token') return json({ error: 'invalid_grant', error_description: 'Invalid login credentials', code: 'invalid_credentials' }, 400)
+    if (url.pathname === '/auth/v1/token') return json(data.tokenError ?? { error: 'invalid_grant', error_description: 'Invalid login credentials', code: 'invalid_credentials' }, 400)
     if (url.pathname.startsWith('/auth/')) return json({})
     if (url.pathname.startsWith('/storage/v1/object/public/') && method === 'GET') {
       // Any public storage file: serve an 8x8 PNG so <img> previews render
@@ -80,8 +80,14 @@ export async function mockSupabase(context, data = {}) {
       rows = links.filter(l => ['list_id', 'id', 'source_link_id'].every(c => match(l, c)))
     }
     else if (table === 'user_themes') rows = data.themes ?? []
+    else if (table === 'page_views') rows = data.pageViews ?? []
+    else if (table === 'link_clicks') rows = data.linkClicks ?? []
     else if (table === 'profiles') rows = (!eq('username') || profile.username === eq('username')) ? [profile] : []
     if (single) return rows.length ? json(rows[0]) : json({ code: 'PGRST116', message: 'no rows' }, 406)
+    // .range(from, to) → offset / limit
+    const offset = Number(url.searchParams.get('offset') || 0)
+    const limit = url.searchParams.get('limit')
+    if (offset || limit) rows = rows.slice(offset, limit ? offset + Number(limit) : undefined)
     return json(rows)
   })
 

@@ -5,6 +5,8 @@
  */
 import { supabase } from '../../shared/supabase.js'
 import { escapeHtml } from '../../shared/security.js'
+import { resolveLibraryDefaults, getDisplayTitle } from '../../shared/link-utils.js'
+import { showToast } from '../../shared/toast.js'
 
 
 const PLATFORM_NAMES = {
@@ -16,152 +18,118 @@ const PLATFORM_NAMES = {
   tiktok: 'TikTok',
   snapchat: 'Snapchat',
   email: 'Email',
+  website: 'Website',
+  google_scholar: 'Google Scholar',
+  orcid: 'ORCID',
+  researchgate: 'ResearchGate',
 }
 
 // ── Date Helpers ──
+// Everything is bucketed by the viewer's LOCAL day, matching the date pickers (the chart used to
+// group by UTC date, so US evening views on the last day were counted but not charted).
+
+/** YYYY-MM-DD for a Date in local time */
+function localDayKey(date) {
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function localDate(dateStr, endOfDay = false) {
+  const [y, m, d] = dateStr.split('-').map(Number)
+  return endOfDay ? new Date(y, m - 1, d, 23, 59, 59, 999) : new Date(y, m - 1, d, 0, 0, 0, 0)
+}
 
 function defaultDateRange() {
   const to = new Date()
   const from = new Date()
   from.setDate(from.getDate() - 30)
-  return {
-    from: from.toISOString().slice(0, 10),
-    to: to.toISOString().slice(0, 10),
-  }
+  return { from: localDayKey(from), to: localDayKey(to) }
 }
 
 function parseLocalDate(dateStr, endOfDay = false) {
-  const [y, m, d] = dateStr.split('-').map(Number)
-  if (endOfDay) return new Date(y, m - 1, d, 23, 59, 59, 999).toISOString()
-  return new Date(y, m - 1, d, 0, 0, 0, 0).toISOString()
+  return localDate(dateStr, endOfDay).toISOString()
 }
 
 // ── Data Fetching ──
 
+/**
+ * Fetch every matching row, 1000 at a time (the API returns at most 1000 rows per request, so
+ * charts and breakdowns used to stop counting there while the totals kept going).
+ * Throws on error instead of quietly showing zeros.
+ */
+async function fetchAllRows(buildQuery) {
+  const CHUNK = 1000
+  const rows = []
+  for (let from = 0; ; from += CHUNK) {
+    const { data, error } = await buildQuery().range(from, from + CHUNK - 1)
+    if (error) throw error
+    rows.push(...(data || []))
+    if (!data || data.length < CHUNK) return rows
+  }
+}
+
 async function fetchAnalytics(userId, listId, dateFrom, dateTo) {
-  // Build date range ISO strings
   const from = dateFrom ? parseLocalDate(dateFrom) : null
   const to = dateTo ? parseLocalDate(dateTo, true) : null
-
-  function applyDateFilter(query, col) {
+  const dated = (query, col) => {
     if (from) query = query.gte(col, from)
     if (to) query = query.lte(col, to)
-    return query
+    return query.order(col, { ascending: true })
   }
 
-  // 1) Total link clicks (exclude social media — link_id not null)
-  let clicksQ = supabase
-    .from('link_clicks')
-    .select('*', { count: 'exact', head: true })
-    .eq('owner_id', userId)
-    .eq('list_id', listId)
-    .not('link_id', 'is', null)
-  clicksQ = applyDateFilter(clicksQ, 'clicked_at')
-  const { count: totalClicks } = await clicksQ
+  const [views, clicks, linkRows] = await Promise.all([
+    fetchAllRows(() => dated(supabase.from('page_views').select('viewed_at, session_id')
+      .eq('owner_id', userId).eq('list_id', listId), 'viewed_at')),
+    fetchAllRows(() => dated(supabase.from('link_clicks').select('link_id, social_platform, clicked_at')
+      .eq('owner_id', userId).eq('list_id', listId), 'clicked_at')),
+    // The collection's links, to show each one's CURRENT displayed title (library / custom)
+    supabase.from('link_items')
+      .select('id, url, title, source_link_id, use_library_defaults, custom_overrides')
+      .eq('list_id', listId)
+      .then(({ data, error }) => { if (error) throw error; return data || [] }),
+  ])
+  await resolveLibraryDefaults(linkRows)
+  const linkInfo = new Map(linkRows.map(l => [l.id, l]))
 
-  // 2) Page views count
-  let viewsQ = supabase
-    .from('page_views')
-    .select('*', { count: 'exact', head: true })
-    .eq('owner_id', userId)
-    .eq('list_id', listId)
-  viewsQ = applyDateFilter(viewsQ, 'viewed_at')
-  const { count: totalViews } = await viewsQ
+  // Views
+  const dailyViews = {}
+  for (const v of views) {
+    if (!v.viewed_at) continue
+    const day = localDayKey(new Date(v.viewed_at))
+    dailyViews[day] = (dailyViews[day] || 0) + 1
+  }
+  const uniqueVisitors = new Set(views.map(r => r.session_id).filter(Boolean)).size
 
-  // 3) Unique visitors (unique session_id)
-  let sessionsQ = supabase
-    .from('page_views')
-    .select('session_id')
-    .eq('owner_id', userId)
-    .eq('list_id', listId)
-  sessionsQ = applyDateFilter(sessionsQ, 'viewed_at')
-  const { data: sessionRows } = await sessionsQ
-  const uniqueVisitors = sessionRows
-    ? new Set(sessionRows.map(r => r.session_id).filter(Boolean)).size
-    : 0
-
-  // 4) Clicks by link (with join to link_items for title/url)
-  let linksQ = supabase
-    .from('link_clicks')
-    .select('link_id, link_items:link_id (title, url)')
-    .eq('owner_id', userId)
-    .eq('list_id', listId)
-    .not('link_id', 'is', null)
-  linksQ = applyDateFilter(linksQ, 'clicked_at')
-  const { data: clicksData } = await linksQ
-
+  // Clicks: links (link_id set) vs social icons (social_platform set)
   const linkMap = {}
-  if (clicksData) {
-    for (const c of clicksData) {
+  const socialMap = {}
+  const dailyClicks = {}
+  let totalClicks = 0
+  for (const c of clicks) {
+    if (c.link_id) {
+      totalClicks++
       if (!linkMap[c.link_id]) {
-        linkMap[c.link_id] = {
-          title: c.link_items?.title || 'Unknown Link',
-          url: c.link_items?.url || '',
-          clicks: 0,
-        }
+        const l = linkInfo.get(c.link_id)
+        linkMap[c.link_id] = { title: l ? (getDisplayTitle(l) || 'Untitled') : 'Deleted link', url: l?.url || '', clicks: 0 }
       }
       linkMap[c.link_id].clicks++
-    }
-  }
-  const linkBreakdown = Object.values(linkMap).sort((a, b) => b.clicks - a.clicks)
-
-  // 5) Social media clicks (social_platform not null)
-  let socialQ = supabase
-    .from('link_clicks')
-    .select('social_platform')
-    .eq('owner_id', userId)
-    .eq('list_id', listId)
-  socialQ = applyDateFilter(socialQ, 'clicked_at')
-  const { data: allClicks } = await socialQ
-
-  const socialMap = {}
-  if (allClicks) {
-    for (const c of allClicks) {
-      if (!c.social_platform) continue
+      if (c.clicked_at) {
+        const day = localDayKey(new Date(c.clicked_at))
+        dailyClicks[day] = (dailyClicks[day] || 0) + 1
+      }
+    } else if (c.social_platform) {
       const p = c.social_platform.toLowerCase()
       if (!socialMap[p]) socialMap[p] = { platform: p, clicks: 0 }
       socialMap[p].clicks++
     }
   }
+  const linkBreakdown = Object.values(linkMap).sort((a, b) => b.clicks - a.clicks)
   const socialBreakdown = Object.values(socialMap).sort((a, b) => b.clicks - a.clicks)
   const totalSocialClicks = socialBreakdown.reduce((s, i) => s + i.clicks, 0)
 
-  // 6) Daily views time series (for chart)
-  let dailyViewsQ = supabase
-    .from('page_views')
-    .select('viewed_at')
-    .eq('owner_id', userId)
-    .eq('list_id', listId)
-  dailyViewsQ = applyDateFilter(dailyViewsQ, 'viewed_at')
-  const { data: viewsData } = await dailyViewsQ
-
-  const dailyViews = {}
-  if (viewsData) {
-    for (const v of viewsData) {
-      const day = (v.viewed_at || v.created_at || '').substring(0, 10)
-      if (day) dailyViews[day] = (dailyViews[day] || 0) + 1
-    }
-  }
-
-  // 7) Daily clicks time series
-  let dailyClicksQ = supabase
-    .from('link_clicks')
-    .select('clicked_at')
-    .eq('owner_id', userId)
-    .eq('list_id', listId)
-    .not('link_id', 'is', null)
-  dailyClicksQ = applyDateFilter(dailyClicksQ, 'clicked_at')
-  const { data: clicksTimeSeries } = await dailyClicksQ
-
-  const dailyClicks = {}
-  if (clicksTimeSeries) {
-    for (const c of clicksTimeSeries) {
-      const day = (c.clicked_at || c.created_at || '').substring(0, 10)
-      if (day) dailyClicks[day] = (dailyClicks[day] || 0) + 1
-    }
-  }
-
-  return { totalClicks: totalClicks || 0, totalViews: totalViews || 0, uniqueVisitors, totalSocialClicks, linkBreakdown, socialBreakdown, dailyViews, dailyClicks }
+  return { totalClicks, totalViews: views.length, uniqueVisitors, totalSocialClicks, linkBreakdown, socialBreakdown, dailyViews, dailyClicks }
 }
 
 // ── Rendering ──
@@ -244,12 +212,12 @@ function renderTimeSeriesChart(container, dailyViews, dailyClicks, dateFrom, dat
   ctx.scale(dpr, dpr)
 
   // Generate date range
-  const from = new Date(dateFrom || Date.now() - 30 * 86400000)
-  const to = new Date(dateTo || Date.now())
+  const from = dateFrom ? localDate(dateFrom) : new Date(Date.now() - 30 * 86400000)
+  const to = dateTo ? localDate(dateTo, true) : new Date()
   const days = []
   const d = new Date(from)
   while (d <= to) {
-    days.push(d.toISOString().substring(0, 10))
+    days.push(localDayKey(d))
     d.setDate(d.getDate() + 1)
   }
   if (days.length === 0) return
@@ -442,6 +410,7 @@ export function renderAnalyticsTab(container, collection, user) {
       renderSocialBreakdown(container, data.socialBreakdown)
     } catch (err) {
       console.error('[Analytics] Failed to load:', err)
+      showToast("Couldn't load analytics: " + (err.message || 'please try again'), 'error')
     }
 
     if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-sync-alt"></i> Apply' }

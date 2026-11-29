@@ -10,6 +10,7 @@ import { compressAndUpload, listUserImages, LINK_IMAGE_SIZE } from '../shared/im
 import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-toggle.js'
 import { showToast } from '../shared/toast.js'
 import { intOr } from '../shared/utils.js'
+import { uniqueSlug } from '../shared/slug-utils.js'
 import { escapeHtml, sanitizeUrl } from '../shared/security.js'
 import { findDependentLinks, detachDependentLinks, dependentsNotice } from '../shared/link-utils.js'
 import { renderTagChips, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
@@ -20,7 +21,7 @@ let collections = []
 let searchQuery = ''
 let filterTag = ''
 let allUserTags = []
-let totalLinkCount = 0
+let displayLimit = 25 // rows shown; search, filters, stats and duplicates use ALL links
 const PAGE_SIZE = 25
 let sortMode = 'created-desc'
 let selectedLinkIds = new Set()
@@ -132,31 +133,31 @@ async function loadCollections() {
   }
 }
 
-// ── Load Links (paginated) ──
-async function loadAllLinks(append = false) {
+// ── Load Links ──
+// Loads every link (in 1000-row chunks, the API's page limit) so search, tag filters, stats,
+// duplicate detection and select-all cover the whole library, not just the first page.
+// Only the number of rows SHOWN is paged (displayLimit / "Show more").
+async function loadAllLinks() {
   try {
-    const from = append ? allLinks.length : 0
-    const to = from + PAGE_SIZE - 1
-
-    const query = supabase
-      .from('link_items')
-      .select('*, source_link_id, use_library_defaults, link_lists!inner(id, slug, presentation_data, owner_id)', { count: 'exact' })
-      .eq('link_lists.owner_id', user.id)
-      .order('created_at', { ascending: false })
-      .range(from, to)
-
-    const { data, error, count } = await query
-
-    if (error) throw error
-    if (append) {
-      allLinks = [...allLinks, ...(data || [])]
-    } else {
-      allLinks = data || []
+    const CHUNK = 1000
+    const rows = []
+    for (let from = 0; ; from += CHUNK) {
+      const { data, error } = await supabase
+        .from('link_items')
+        .select('*, source_link_id, use_library_defaults, link_lists!inner(id, slug, presentation_data, owner_id)')
+        .eq('link_lists.owner_id', user.id)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .range(from, from + CHUNK - 1)
+      if (error) throw error
+      rows.push(...(data || []))
+      if (!data || data.length < CHUNK) break
     }
-    totalLinkCount = count || allLinks.length
+    allLinks = rows
   } catch (error) {
     console.error('Failed to load links:', error)
-    if (!append) allLinks = []
+    showToast("Couldn't load your links: " + (error.message || 'please reload'), 'error')
+    allLinks = []
   }
 }
 
@@ -165,7 +166,8 @@ function renderLibrary() {
   const content = document.getElementById('library-content')
   if (!content) return
 
-  const filtered = getFilteredLinks()
+  const allFiltered = getFilteredLinks()
+  const filtered = allFiltered.slice(0, displayLimit)
 
   if (allLinks.length === 0) {
     content.innerHTML = `
@@ -214,7 +216,7 @@ function renderLibrary() {
       <span>Tags</span>
       <span>Actions</span>
     </div>
-    ${filtered.length === 0 ? `
+    ${allFiltered.length === 0 ? `
       <div class="library-empty" style="padding: 40px;">
         <i class="fas fa-search"></i>
         <h3>No matches found</h3>
@@ -263,11 +265,11 @@ function renderLibrary() {
         </div>
       `
     }).join('')}
-    ${totalLinkCount > allLinks.length ? `
+    ${allFiltered.length > filtered.length ? `
       <div class="load-more-container">
         <button class="btn-secondary load-more-btn" id="load-more-btn">
           <i class="fas fa-chevron-down"></i>
-          Load ${Math.min(PAGE_SIZE, totalLinkCount - allLinks.length)} more · ${totalLinkCount - allLinks.length} remaining
+          Show ${Math.min(PAGE_SIZE, allFiltered.length - filtered.length)} more · ${allFiltered.length - filtered.length} remaining
         </button>
       </div>
     ` : ''}
@@ -275,9 +277,7 @@ function renderLibrary() {
 
   // Load more
   document.getElementById('load-more-btn')?.addEventListener('click', async () => {
-    const btn = document.getElementById('load-more-btn')
-    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Loading...' }
-    await loadAllLinks(true)
+    displayLimit += PAGE_SIZE
     renderLibrary()
   })
 
@@ -406,9 +406,10 @@ function renderLibrary() {
 
   // Select all
   document.getElementById('select-all-checkbox')?.addEventListener('change', (e) => {
-    const filtered = getFilteredLinks()
+    // Selects the rows on screen (never hidden rows a bulk delete could catch by surprise)
+    const shown = getFilteredLinks().slice(0, displayLimit)
     if (e.target.checked) {
-      filtered.forEach(l => selectedLinkIds.add(l.id))
+      shown.forEach(l => selectedLinkIds.add(l.id))
     } else {
       selectedLinkIds.clear()
     }
@@ -547,6 +548,13 @@ function openNewLinkModal() {
   document.getElementById('modal-link-image').value = ''
   document.getElementById('modal-image-preview').innerHTML = ''
   document.getElementById('modal-image-controls').style.display = 'none'
+  // Reset the crop sliders (they used to keep the previously edited link's values)
+  document.getElementById('modal-img-pos-x').value = 50
+  document.getElementById('modal-img-pos-y').value = 50
+  document.getElementById('modal-img-scale').value = 100
+  // Fresh tag state for the new link (tags added here used to go to the last edited link)
+  newLinkDraft = { tags: [], _pendingTags: [] }
+  setupModalTags(newLinkDraft)
 
   populateCollectionDropdown(null)
 
@@ -582,7 +590,16 @@ function openEditLinkModal(linkId) {
     controlsEl.style.display = 'none'
   }
 
-  // Tags
+  setupModalTags(link)
+
+  modal.style.display = 'flex'
+  document.getElementById('modal-link-title').focus()
+}
+
+let newLinkDraft = null
+
+/** Tag chips + input in the link modal, editing `link._pendingTags` (saved with the link). */
+function setupModalTags(link) {
   const tagsEl = document.getElementById('modal-link-tags')
   const tagInputEl = document.getElementById('modal-tag-input-container')
   const linkTags = link.tags || []
@@ -598,9 +615,6 @@ function openEditLinkModal(linkId) {
     })
   }
   bindModalTagRemove(link, tagsEl)
-
-  modal.style.display = 'flex'
-  document.getElementById('modal-link-title').focus()
 }
 
 function bindModalTagRemove(link, tagsEl) {
@@ -651,7 +665,7 @@ async function saveLink() {
 
   // Get tags from pending state
   const editingLink = editingLinkId ? allLinks.find(l => l.id === editingLinkId) : null
-  const tags = editingLink?._pendingTags || []
+  const tags = (editingLink ? editingLink._pendingTags : newLinkDraft?._pendingTags) || []
 
   try {
     if (editingLinkId) {
@@ -691,7 +705,8 @@ async function saveLink() {
           image_position: { x: imgPosX, y: imgPosY },
           image_scale: imgScale,
           order_index: maxOrder + 100,
-          is_active: true
+          is_active: true,
+          tags,
         })
 
       if (error) throw error
@@ -949,7 +964,7 @@ function bulkMove() {
         const title = prompt('Enter a title for the new collection:')
         if (!title) return
         try {
-          const slug = title.toLowerCase().replace(/[^a-z0-9\\s-]/g, '').replace(/\\s+/g, '-').substring(0, 50) + '-' + Math.random().toString(36).substring(2, 6)
+          const slug = uniqueSlug(title) // the old inline regex turned "My Talk 2026" into "mytalk2026-xxxx"
           const { data, error } = await supabase
             .from('link_lists')
             .insert({ owner_id: user.id, slug, visibility: 'public', theme: {}, presentation_data: { title } })
@@ -1028,6 +1043,7 @@ function bindEvents() {
   // Search
   document.getElementById('link-search')?.addEventListener('input', (e) => {
     searchQuery = e.target.value
+    displayLimit = PAGE_SIZE
     renderLibrary()
   })
 

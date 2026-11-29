@@ -9,7 +9,7 @@ import Sortable from 'sortablejs'
 import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-toggle.js'
 import { showToast } from '../shared/toast.js'
 import { renderTagChips, normalizeTag, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
-import { slugify } from '../shared/slug-utils.js'
+import { uniqueSlug } from '../shared/slug-utils.js'
 import { escapeHtml } from '../shared/security.js'
 import { findDependentLinks, detachDependentLinks } from '../shared/link-utils.js'
 
@@ -574,11 +574,7 @@ async function handleReorderEnd() {
 
 // ── Actions ──
 
-function generateSlug(title) {
-  const slug = slugify(title, 50)
-  // Add short random suffix for uniqueness
-  return slug ? `${slug}-${Math.random().toString(36).substring(2, 6)}` : crypto.randomUUID().substring(0, 8)
-}
+const generateSlug = uniqueSlug
 
 let creatingCollection = false // a double-click used to create two collections
 
