@@ -37,6 +37,30 @@
         <!-- Collection cards rendered by JS -->
       </div>
     </main>
+
+    <!-- New collection: name it first, so its web address (and QR code) comes from the title -->
+    <div id="new-collection-modal" class="modal-overlay" style="display:none;">
+      <form class="modal" id="new-collection-form" role="dialog" aria-modal="true" aria-labelledby="new-collection-heading">
+        <div class="modal-header">
+          <h3 id="new-collection-heading">New Collection</h3>
+          <button type="button" class="modal-close" id="new-collection-close" aria-label="Close"><i class="fas fa-times"></i></button>
+        </div>
+        <div class="modal-body">
+          <div class="form-group">
+            <label for="new-collection-title">Presentation title</label>
+            <input type="text" id="new-collection-title" maxlength="200" placeholder="e.g. AI in Pediatric Imaging — RSNA 2026" autocomplete="off" required>
+          </div>
+          <p class="field-hint" style="margin:0; font-size:0.8rem; color:var(--text-muted); word-break:break-all;">
+            Web address: <strong id="new-collection-url">academiqr.com/u/…</strong><br>
+            You can change it later in the editor, but do it before printing the QR code.
+          </p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary" id="new-collection-cancel">Cancel</button>
+          <button type="submit" class="btn-primary" id="new-collection-create">Create</button>
+        </div>
+      </form>
+    </div>
   </div>
   <script type="module" src="/src/pages/dashboard.js"></script>
 </body>

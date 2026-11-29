@@ -220,6 +220,24 @@
   gap: 4px;
 }
 
+.usage-badge {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: #0f766e;
+  background: rgba(15, 118, 110, 0.1);
+  padding: 2px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.usage-badge-linked {
+  color: #6b21a8;
+  background: rgba(107, 33, 168, 0.08);
+}
+[data-theme="dark"] .usage-badge { color: #5eead4; background: rgba(94, 234, 212, 0.12); }
+[data-theme="dark"] .usage-badge-linked { color: #d8b4fe; background: rgba(216, 180, 254, 0.12); }
+
 .collection-tag {
   font-size: 0.7rem;
   font-weight: 500;

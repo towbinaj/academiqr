@@ -27,21 +27,6 @@ let currentQRLogo = null
 // ── Helpers ──
 
 
-/** Draw a rounded rectangle path on ctx */
-function roundedRect(ctx, x, y, w, h, r) {
-  ctx.beginPath()
-  ctx.moveTo(x + r, y)
-  ctx.lineTo(x + w - r, y)
-  ctx.arcTo(x + w, y, x + w, y + r, r)
-  ctx.lineTo(x + w, y + h - r)
-  ctx.arcTo(x + w, y + h, x + w - r, y + h, r)
-  ctx.lineTo(x + r, y + h)
-  ctx.arcTo(x, y + h, x, y + h - r, r)
-  ctx.lineTo(x, y + r)
-  ctx.arcTo(x, y, x + r, y, r)
-  ctx.closePath()
-}
-
 /** Read current QR form values */
 function getQRSettings(container) {
   const el = (id) => container.querySelector(`#${id}`)
@@ -56,140 +41,185 @@ function getQRSettings(container) {
   }
 }
 
-/**
- * Build a composite canvas: border → padding → QR → logo
- * Returns a canvas element at CONTAINER_SIZE × CONTAINER_SIZE
- */
-function buildCompositeCanvas(qrCanvas, settings) {
-  const bw = settings.borderEnabled ? BORDER_WIDTH : 0
-  const br = settings.borderEnabled ? settings.borderRadius : 16
+// ── Rendering ──
+// One layout, drawn at any size: the 250 px on-screen preview, high-resolution PNG/JPEG for print,
+// and a true vector SVG. All measurements are defined at BASE size and scaled.
+const BASE = CONTAINER_SIZE
+const PRINT_SIZES = [1000, 2000, 4000]
 
-  const composite = document.createElement('canvas')
-  composite.width = CONTAINER_SIZE
-  composite.height = CONTAINER_SIZE
-  const ctx = composite.getContext('2d')
-
-  // 1) Clear canvas fully transparent first (avoids white corner artifacts)
-  ctx.clearRect(0, 0, CONTAINER_SIZE, CONTAINER_SIZE)
-
-  // 2) Background fill for padding area with rounded corners
-  ctx.fillStyle = settings.bgColor
-  roundedRect(ctx, bw, bw, qrCanvas.width + QR_PADDING * 2, qrCanvas.height + QR_PADDING * 2, br)
-  ctx.fill()
-
-  // 2) Border stroke
-  if (settings.borderEnabled) {
-    ctx.strokeStyle = settings.borderColor
-    ctx.lineWidth = BORDER_WIDTH
-
-    if (settings.borderStyle === 'dashed') {
-      ctx.setLineDash([BORDER_WIDTH * 2, BORDER_WIDTH])
-    } else if (settings.borderStyle === 'dotted') {
-      ctx.setLineDash([BORDER_WIDTH, BORDER_WIDTH])
-    } else if (settings.borderStyle === 'double') {
-      ctx.lineWidth = BORDER_WIDTH / 3
-      const bx = BORDER_WIDTH / 2, by = BORDER_WIDTH / 2
-      const bww = qrCanvas.width + QR_PADDING * 2 + BORDER_WIDTH
-      const bhh = qrCanvas.height + QR_PADDING * 2 + BORDER_WIDTH
-      ctx.strokeRect(bx, by, bww, bhh)
-      ctx.strokeRect(bx + BORDER_WIDTH, by + BORDER_WIDTH, bww - BORDER_WIDTH * 2, bhh - BORDER_WIDTH * 2)
-    }
-
-    if (settings.borderStyle !== 'double') {
-      const sx = BORDER_WIDTH / 2, sy = BORDER_WIDTH / 2
-      const sw = qrCanvas.width + QR_PADDING * 2 + BORDER_WIDTH
-      const sh = qrCanvas.height + QR_PADDING * 2 + BORDER_WIDTH
-      if (br > 0) {
-        roundedRect(ctx, sx, sy, sw, sh, br)
-        ctx.stroke()
-      } else {
-        ctx.strokeRect(sx, sy, sw, sh)
-      }
-    }
-    ctx.setLineDash([])
-  }
-
-  // 3) Clip to rounded rect then draw QR code (prevents white corner artifacts)
-  const qrX = bw + QR_PADDING
-  const qrY = bw + QR_PADDING
-  ctx.save()
-  roundedRect(ctx, bw, bw, qrCanvas.width + QR_PADDING * 2, qrCanvas.height + QR_PADDING * 2, br)
-  ctx.clip()
-  ctx.drawImage(qrCanvas, qrX, qrY)
-  ctx.restore()
-
-  return { canvas: composite, ctx, qrX, qrY, qrSize: qrCanvas.width }
+function roundedRect(ctx, x, y, w, h, r) {
+  ctx.beginPath()
+  ctx.moveTo(x + r, y)
+  ctx.lineTo(x + w - r, y)
+  ctx.arcTo(x + w, y, x + w, y + r, r)
+  ctx.lineTo(x + w, y + h - r)
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r)
+  ctx.lineTo(x + r, y + h)
+  ctx.arcTo(x, y + h, x, y + h - r, r)
+  ctx.lineTo(x, y + r)
+  ctx.arcTo(x, y, x + r, y, r)
+  ctx.closePath()
 }
 
-/** Overlay logo on composite canvas (returns Promise) */
-function applyLogo(ctx, logoSrc, qrX, qrY, qrSize) {
+function layout(settings, size) {
+  const k = size / BASE
+  const bw = settings.borderEnabled ? BORDER_WIDTH * k : 0
+  const pad = QR_PADDING * k
+  const br = (settings.borderEnabled ? settings.borderRadius : 16) * k
+  const box = size - 2 * bw           // background box (inside the border)
+  const qrSize = box - 2 * pad
+  return { k, bw, pad, br, box, qrX: bw + pad, qrY: bw + pad, qrSize }
+}
+
+/** QR modules for the URL (high error correction so the centre logo doesn't break scanning) */
+async function qrModules(url) {
+  const QRCode = await loadQRCodeLib()
+  const { modules } = QRCode.create(url, { errorCorrectionLevel: 'H' })
+  return { n: modules.size, dark: (r, c) => !!modules.data[r * modules.size + c] }
+}
+
+function loadImage(src) {
   return new Promise((resolve) => {
-    if (!logoSrc) { resolve(); return }
-    const logo = new Image()
-    logo.crossOrigin = 'anonymous'
-    logo.onload = () => {
-      const maxSize = qrSize * 0.20
-      let lw = logo.width, lh = logo.height
-      if (lw > maxSize || lh > maxSize) {
-        const s = Math.min(maxSize / lw, maxSize / lh)
-        lw *= s; lh *= s
-      }
-      const x = qrX + (qrSize - lw) / 2
-      const y = qrY + (qrSize - lh) / 2
-      // White circle behind logo
-      ctx.fillStyle = '#ffffff'
-      ctx.beginPath()
-      ctx.arc(qrX + qrSize / 2, qrY + qrSize / 2, Math.max(lw, lh) / 2 + 8, 0, Math.PI * 2)
-      ctx.fill()
-      ctx.drawImage(logo, x, y, lw, lh)
-      resolve()
-    }
-    logo.onerror = () => resolve() // Skip logo on error
-    logo.src = logoSrc
+    if (!src) return resolve(null)
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => resolve(img)
+    img.onerror = () => resolve(null) // skip the logo rather than fail
+    img.src = src
   })
 }
 
-// ── Core: Generate QR ──
+function logoBox(img, L) {
+  const maxSize = L.qrSize * 0.20
+  let lw = img.naturalWidth || img.width, lh = img.naturalHeight || img.height
+  if (lw > maxSize || lh > maxSize) { const f = Math.min(maxSize / lw, maxSize / lh); lw *= f; lh *= f }
+  const cx = L.qrX + L.qrSize / 2, cy = L.qrY + L.qrSize / 2
+  return { x: cx - lw / 2, y: cy - lh / 2, w: lw, h: lh, cx, cy, r: Math.max(lw, lh) / 2 + 8 * L.k }
+}
+
+/** Draw the styled QR code onto a new size × size canvas */
+async function renderQRCanvas(url, settings, size) {
+  const { n, dark } = await qrModules(url)
+  const L = layout(settings, size)
+  const c = document.createElement('canvas')
+  c.width = size; c.height = size
+  const ctx = c.getContext('2d')
+
+  // background box
+  ctx.fillStyle = settings.bgColor
+  roundedRect(ctx, L.bw, L.bw, L.box, L.box, L.br)
+  ctx.fill()
+
+  // border
+  if (settings.borderEnabled) {
+    ctx.strokeStyle = settings.borderColor
+    const bw = L.bw
+    if (settings.borderStyle === 'double') {
+      ctx.lineWidth = bw / 3
+      ctx.strokeRect(bw / 2, bw / 2, L.box + bw, L.box + bw)
+      ctx.strokeRect(bw * 1.5, bw * 1.5, L.box - bw, L.box - bw)
+    } else {
+      ctx.lineWidth = bw
+      if (settings.borderStyle === 'dashed') ctx.setLineDash([bw * 2, bw])
+      else if (settings.borderStyle === 'dotted') ctx.setLineDash([bw, bw])
+      if (L.br > 0) { roundedRect(ctx, bw / 2, bw / 2, L.box + bw, L.box + bw, L.br); ctx.stroke() }
+      else ctx.strokeRect(bw / 2, bw / 2, L.box + bw, L.box + bw)
+      ctx.setLineDash([])
+    }
+  }
+
+  // modules, snapped to whole pixels so they stay crisp at every size
+  ctx.fillStyle = settings.color
+  const cell = L.qrSize / n
+  const at = (i, o) => Math.round(o + i * cell)
+  for (let r = 0; r < n; r++) {
+    for (let col = 0; col < n; col++) {
+      if (!dark(r, col)) continue
+      const x0 = at(col, L.qrX), y0 = at(r, L.qrY)
+      ctx.fillRect(x0, y0, at(col + 1, L.qrX) - x0, at(r + 1, L.qrY) - y0)
+    }
+  }
+
+  // logo on a white circle
+  const img = await loadImage(settings.logo)
+  if (img) {
+    const b = logoBox(img, L)
+    ctx.fillStyle = '#ffffff'
+    ctx.beginPath(); ctx.arc(b.cx, b.cy, b.r, 0, Math.PI * 2); ctx.fill()
+    ctx.drawImage(img, b.x, b.y, b.w, b.h)
+  }
+  return c
+}
+
+async function toDataUrl(src) {
+  if (!src) return null
+  if (src.startsWith('data:')) return src
+  try {
+    const blob = await (await fetch(src)).blob()
+    return await new Promise((resolve) => {
+      const fr = new FileReader()
+      fr.onload = () => resolve(fr.result)
+      fr.onerror = () => resolve(null)
+      fr.readAsDataURL(blob)
+    })
+  } catch { return null }
+}
+
+/** The styled QR code as a true vector SVG (scales to any print size without blurring) */
+async function renderQRSvg(url, settings, size = 1000) {
+  const { n, dark } = await qrModules(url)
+  const L = layout(settings, size)
+  const attr = (v) => escapeHtml(String(v))
+  const num = (v) => +v.toFixed(3)
+  const parts = [`<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">`]
+  parts.push(`<rect x="${num(L.bw)}" y="${num(L.bw)}" width="${num(L.box)}" height="${num(L.box)}" rx="${num(L.br)}" fill="${attr(settings.bgColor)}"/>`)
+  if (settings.borderEnabled) {
+    const bw = L.bw
+    const stroke = `fill="none" stroke="${attr(settings.borderColor)}"`
+    if (settings.borderStyle === 'double') {
+      parts.push(`<rect x="${num(bw / 2)}" y="${num(bw / 2)}" width="${num(L.box + bw)}" height="${num(L.box + bw)}" ${stroke} stroke-width="${num(bw / 3)}"/>`)
+      parts.push(`<rect x="${num(bw * 1.5)}" y="${num(bw * 1.5)}" width="${num(L.box - bw)}" height="${num(L.box - bw)}" ${stroke} stroke-width="${num(bw / 3)}"/>`)
+    } else {
+      const dash = settings.borderStyle === 'dashed' ? ` stroke-dasharray="${num(bw * 2)} ${num(bw)}"` : settings.borderStyle === 'dotted' ? ` stroke-dasharray="${num(bw)} ${num(bw)}"` : ''
+      parts.push(`<rect x="${num(bw / 2)}" y="${num(bw / 2)}" width="${num(L.box + bw)}" height="${num(L.box + bw)}" rx="${num(L.br)}" ${stroke} stroke-width="${num(bw)}"${dash}/>`)
+    }
+  }
+  let d = ''
+  for (let r = 0; r < n; r++) for (let col = 0; col < n; col++) if (dark(r, col)) d += `M${col} ${r}h1v1h-1z`
+  parts.push(`<path transform="translate(${num(L.qrX)} ${num(L.qrY)}) scale(${num(L.qrSize / n)})" fill="${attr(settings.color)}" shape-rendering="crispEdges" d="${d}"/>`)
+  const logoData = await toDataUrl(settings.logo)
+  const img = logoData && await loadImage(logoData)
+  if (img) {
+    const b = logoBox(img, L)
+    parts.push(`<circle cx="${num(b.cx)}" cy="${num(b.cy)}" r="${num(b.r)}" fill="#ffffff"/>`)
+    parts.push(`<image href="${attr(logoData)}" x="${num(b.x)}" y="${num(b.y)}" width="${num(b.w)}" height="${num(b.h)}"/>`)
+  }
+  parts.push('</svg>')
+  return parts.join('')
+}
+
+// ── Core: Generate QR (on-screen preview) ──
 
 async function generateQR(container, publicUrl) {
   const settings = getQRSettings(container)
   const qrContainer = container.querySelector('#qr-code-container')
   if (!qrContainer) return
 
-  // Clear previous
   currentQRCode = null
-  qrContainer.innerHTML = ''
   qrContainer.style.cssText = 'background:transparent; padding:0; display:flex; align-items:center; justify-content:center; width:250px; height:250px; margin:0 auto; box-sizing:border-box; border:none; border-radius:0; overflow:visible;'
 
-  // Calculate QR size: container - border - padding
-  const bw = settings.borderEnabled ? BORDER_WIDTH : 0
-  const qrSize = CONTAINER_SIZE - (bw * 2) - (QR_PADDING * 2)
-
-  // Draw the bare QR code onto an off-screen canvas (no quiet zone: the
-  // composite below adds its own padding/border, as with the old QRCode.js)
-  const canvas = document.createElement('canvas')
+  let canvas
   try {
-    const QRCode = await loadQRCodeLib()
-    await QRCode.toCanvas(canvas, publicUrl, {
-      width: qrSize,
-      margin: 0,
-      errorCorrectionLevel: 'H', // high: survives the centre logo
-      color: { dark: settings.color, light: settings.bgColor },
-    })
-    currentQRCode = canvas
+    canvas = await renderQRCanvas(publicUrl, settings, CONTAINER_SIZE * 2) // 2x for sharp screens
   } catch (err) {
     console.error('[QR] Generation failed:', err)
     qrContainer.innerHTML = '<p style="color:#ef4444; font-size:0.8rem;">QR generation failed</p>'
     return
   }
+  currentQRCode = { url: publicUrl, settings }
 
-  // Build composite canvas with border/padding/logo
-  const { canvas: composite, ctx, qrX, qrY, qrSize: qs } = buildCompositeCanvas(canvas, settings)
-  await applyLogo(ctx, currentQRLogo, qrX, qrY, qs)
-
-  // Display composite as image (enables right-click copy)
   const img = document.createElement('img')
-  img.src = composite.toDataURL('image/png')
+  img.src = canvas.toDataURL('image/png')
   const displayRadius = settings.borderEnabled ? settings.borderRadius : 16
   img.style.cssText = `width:${CONTAINER_SIZE}px; height:${CONTAINER_SIZE}px; display:block; margin:0 auto; border-radius:${displayRadius}px; background:transparent;`
   img.alt = 'QR Code'
@@ -197,60 +227,52 @@ async function generateQR(container, publicUrl) {
   img.setAttribute('data-composite', 'true')
   qrContainer.innerHTML = ''
   qrContainer.appendChild(img)
-  qrContainer._compositeCanvas = composite
 
-  // Show download buttons
   const actions = container.querySelector('#qr-actions')
   if (actions) actions.style.display = 'flex'
 }
 
 // ── Download ──
 
-function downloadQR(container, format, slug) {
-  const qrContainer = container.querySelector('#qr-code-container')
-  if (!qrContainer || !currentQRCode) return
+function saveBlob(blob, filename) {
+  const link = document.createElement('a')
+  link.download = filename
+  link.href = URL.createObjectURL(blob)
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  // revoking straight after click() can cancel the download in Firefox/Safari
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000)
+}
 
-  const compositeImg = qrContainer.querySelector('img[data-composite="true"]')
-  if (!compositeImg) return
-
+async function downloadQR(container, format, slug) {
+  if (!currentQRCode) return
+  const { url, settings } = currentQRCode
   const filename = `${slug || 'qrcode'}-qrcode`
-
-  if (format === 'png' || format === 'jpeg') {
-    const img = new Image()
-    img.onload = () => {
-      const c = document.createElement('canvas')
-      c.width = img.width; c.height = img.height
-      const ctx = c.getContext('2d')
-      if (format === 'jpeg') {
-        // JPEG needs opaque background
-        ctx.fillStyle = '#ffffff'
-        ctx.fillRect(0, 0, c.width, c.height)
-      }
-      ctx.drawImage(img, 0, 0)
-      const link = document.createElement('a')
-      link.download = `${filename}.${format === 'jpeg' ? 'jpg' : 'png'}`
-      link.href = c.toDataURL(format === 'jpeg' ? 'image/jpeg' : 'image/png', 0.95)
-      link.click()
+  const size = parseInt(container.querySelector('#qr-download-size')?.value, 10) || 2000
+  try {
+    if (format === 'svg') {
+      const svg = await renderQRSvg(url, settings, 1000)
+      saveBlob(new Blob([svg], { type: 'image/svg+xml' }), `${filename}.svg`)
+      return
     }
-    img.src = compositeImg.src
-  } else if (format === 'svg') {
-    // SVG wrapping a raster PNG (QR codes are inherently raster from QRCode.js)
-    const img = new Image()
-    img.onload = () => {
-      const c = document.createElement('canvas')
-      c.width = img.width; c.height = img.height
-      const ctx = c.getContext('2d')
-      ctx.drawImage(img, 0, 0)
-      const png = c.toDataURL('image/png')
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${c.width}" height="${c.height}" viewBox="0 0 ${c.width} ${c.height}"><image href="${png}" width="${c.width}" height="${c.height}"/></svg>`
-      const blob = new Blob([svg], { type: 'image/svg+xml' })
-      const link = document.createElement('a')
-      link.download = `${filename}.svg`
-      link.href = URL.createObjectURL(blob)
-      link.click()
-      URL.revokeObjectURL(link.href)
+    let canvas = await renderQRCanvas(url, settings, size)
+    if (format === 'jpeg') {
+      // JPEG has no transparency: put it on white
+      const flat = document.createElement('canvas')
+      flat.width = flat.height = size
+      const ctx = flat.getContext('2d')
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, size, size)
+      ctx.drawImage(canvas, 0, 0)
+      canvas = flat
     }
-    img.src = compositeImg.src
+    const type = format === 'jpeg' ? 'image/jpeg' : 'image/png'
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, type, 0.95))
+    saveBlob(blob, `${filename}-${size}px.${format === 'jpeg' ? 'jpg' : 'png'}`)
+  } catch (err) {
+    console.error('[QR] Download failed:', err)
+    showToast('QR download failed: ' + (err.message || 'please try again'), 'error')
   }
 }
 
@@ -598,10 +620,16 @@ export function renderQRCodeTab(container, collection, user, options = {}) {
               <p style="font-size:0.85rem;">Generating...</p>
             </div>
           </div>
-          <div id="qr-actions" class="qr-actions" style="display:none;">
+          <div id="qr-actions" class="qr-actions" style="display:none; flex-wrap:wrap; justify-content:center;">
+            <label for="qr-download-size" style="flex-basis:100%; text-align:center; font-size:0.8rem; color:var(--text-muted);">
+              PNG / JPEG size
+              <select id="qr-download-size" class="form-select" style="width:auto; display:inline-block; margin-left:6px; padding:2px 8px;">
+                ${PRINT_SIZES.map(px => `<option value="${px}" ${px === 2000 ? 'selected' : ''}>${px} × ${px} px${px === 2000 ? ' (print)' : px === 4000 ? ' (poster)' : ''}</option>`).join('')}
+              </select>
+            </label>
             <button class="btn-primary btn-sm" data-format="png"><i class="fas fa-download"></i> PNG</button>
             <button class="btn-primary btn-sm" data-format="jpeg"><i class="fas fa-download"></i> JPEG</button>
-            <button class="btn-primary btn-sm" data-format="svg"><i class="fas fa-download"></i> SVG</button>
+            <button class="btn-primary btn-sm" data-format="svg" title="Vector — sharp at any size"><i class="fas fa-download"></i> SVG</button>
           </div>
         </div>
       </div>

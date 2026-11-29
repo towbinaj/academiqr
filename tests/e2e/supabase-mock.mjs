@@ -68,7 +68,14 @@ export async function mockSupabase(context, data = {}) {
     const single = (req.headers()['accept'] || '').includes('vnd.pgrst.object')
     const eq = (col) => url.searchParams.get(col)?.replace(/^eq\./, '')
     let rows = []
-    if (table === 'link_lists') rows = collections.filter(c => (!eq('id') || c.id === eq('id')) && (!eq('slug') || c.slug === eq('slug')))
+    if (table === 'link_lists') {
+      rows = collections.filter(c => (!eq('id') || c.id === eq('id')) && (!eq('slug') || c.slug === eq('slug')))
+      const prev = url.searchParams.get('presentation_data->previous_slugs') // cs.["old-slug"]
+      if (prev?.startsWith('cs.')) {
+        const wanted = JSON.parse(prev.slice(3))
+        rows = rows.filter(c => wanted.every(w => (c.presentation_data?.previous_slugs || []).includes(w)))
+      }
+    }
     else if (table === 'link_items') {
       // eq.<v> and in.(a,b) filters on list_id / id / source_link_id
       const match = (row, col) => {

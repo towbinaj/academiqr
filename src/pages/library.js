@@ -133,6 +133,39 @@ async function loadCollections() {
   }
 }
 
+// ── Library usage ──
+/** id → number of OTHER collections whose links follow it as their library source */
+function libraryUsageCounts() {
+  const lists = new Map()
+  for (const l of allLinks) {
+    if (!l.source_link_id || !l.use_library_defaults) continue
+    if (!lists.has(l.source_link_id)) lists.set(l.source_link_id, new Set())
+    lists.get(l.source_link_id).add(l.link_lists?.id || l.list_id)
+  }
+  const counts = new Map()
+  for (const [id, set] of lists) {
+    const own = allLinks.find(l => l.id === id)
+    set.delete(own?.link_lists?.id || own?.list_id)
+    counts.set(id, set.size)
+  }
+  return counts
+}
+
+/** What a library row shows: a synced copy shows its original's current title and image */
+function libraryDisplay(link) {
+  if (link.use_library_defaults && link.source_link_id) {
+    const src = allLinks.find(l => l.id === link.source_link_id)
+    if (src) {
+      return {
+        title: src.title, image_url: src.image_url, linked: true,
+        sourceCollection: src.link_lists?.presentation_data?.title || src.link_lists?.slug || 'another collection',
+        source: src,
+      }
+    }
+  }
+  return { title: link.title, image_url: link.image_url, linked: false }
+}
+
 // ── Load Links ──
 // Loads every link (in 1000-row chunks, the API's page limit) so search, tag filters, stats,
 // duplicate detection and select-all cover the whole library, not just the first page.
@@ -168,6 +201,7 @@ function renderLibrary() {
 
   const allFiltered = getFilteredLinks()
   const filtered = allFiltered.slice(0, displayLimit)
+  const usageCounts = libraryUsageCounts()
 
   if (allLinks.length === 0) {
     content.innerHTML = `
@@ -226,25 +260,29 @@ function renderLibrary() {
       const collName = link.link_lists?.presentation_data?.title || link.link_lists?.slug || '—'
       const collId = link.link_lists?.id || link.list_id
       const isActive = link.is_active !== false
+      const shown = libraryDisplay(link)
+      const usedIn = usageCounts.get(link.id) || 0
       return `
         <div class="library-link-row ${selectedLinkIds.has(link.id) ? 'row-selected' : ''}" data-link-id="${link.id}">
           <div class="lib-link-checkbox">
             <input type="checkbox" class="link-select-checkbox" data-link-id="${link.id}" aria-label="Select ${escapeHtml(link.title || link.url || 'link')}" ${selectedLinkIds.has(link.id) ? 'checked' : ''}>
           </div>
           <div class="lib-link-image">
-            ${link.image_url ? `
-              <img src="${escapeHtml(link.image_url)}" alt=""
+            ${shown.image_url ? `
+              <img src="${escapeHtml(shown.image_url)}" alt=""
                    onerror="this.parentElement.innerHTML='<i class=\\'fas fa-link lib-link-image-empty\\'></i>'">
             ` : `
               <i class="fas fa-link lib-link-image-empty"></i>
             `}
           </div>
           <div class="lib-link-info">
-            <div class="lib-link-title">${escapeHtml(link.title || 'Untitled')}</div>
+            <div class="lib-link-title">${escapeHtml(shown.title || 'Untitled')}</div>
             <div class="lib-link-url"><a href="${escapeHtml(link.url || '#')}" target="_blank" rel="noopener">${escapeHtml(truncateUrl(link.url || ''))}</a></div>
           </div>
           <div class="lib-link-collections">
             <span class="collection-tag" data-coll-id="${collId}" title="Click to open in editor" style="cursor:pointer;">${escapeHtml(collName)}</span>
+            ${usedIn > 0 ? `<span class="usage-badge" title="Also used (and kept in sync) in ${usedIn} other collection${usedIn > 1 ? 's' : ''}"><i class="fas fa-link"></i> +${usedIn} ${usedIn > 1 ? 'collections' : 'collection'}</span>` : ''}
+            ${shown.linked ? `<span class="usage-badge usage-badge-linked" title="Title and image come from the original in “${escapeHtml(shown.sourceCollection)}”">synced copy</span>` : ''}
           </div>
           <div class="lib-link-tags-col">
             <div style="display:flex; flex-wrap:wrap; gap:3px; align-items:center;">
@@ -541,6 +579,7 @@ function getFilteredLinks() {
 // ── Modal: New Link ──
 function openNewLinkModal() {
   editingLinkId = null
+  showLinkUsageNote(null)
   const modal = document.getElementById('link-modal')
   document.getElementById('modal-title').textContent = 'New Link'
   document.getElementById('modal-link-title').value = ''
@@ -570,6 +609,7 @@ function openEditLinkModal(linkId) {
   editingLinkId = linkId
   const modal = document.getElementById('link-modal')
   document.getElementById('modal-title').textContent = 'Edit Link'
+  showLinkUsageNote(link)
   document.getElementById('modal-link-title').value = link.title || ''
   document.getElementById('modal-link-url').value = link.url || ''
   document.getElementById('modal-link-image').value = link.image_url || ''
@@ -597,6 +637,26 @@ function openEditLinkModal(linkId) {
 }
 
 let newLinkDraft = null
+
+/** In the edit modal: say where else this link appears, or that it is a synced copy */
+function showLinkUsageNote(link) {
+  const note = document.getElementById('modal-link-note')
+  if (!note) return
+  const shown = link ? libraryDisplay(link) : null
+  const usedIn = link ? (libraryUsageCounts().get(link.id) || 0) : 0
+  if (shown?.linked) {
+    note.innerHTML = `<i class="fas fa-link"></i> This is a synced copy: its title and image come from the original in
+      <strong>${escapeHtml(shown.sourceCollection)}</strong>. <button type="button" id="edit-original-btn" style="background:none; border:none; padding:0; color:inherit; font:inherit; text-decoration:underline; cursor:pointer;">Edit the original</button> to change them everywhere.`
+    note.style.display = 'block'
+    document.getElementById('edit-original-btn')?.addEventListener('click', () => openEditLinkModal(shown.source.id))
+  } else if (usedIn > 0) {
+    note.innerHTML = `<i class="fas fa-link"></i> Used in <strong>${usedIn} other collection${usedIn > 1 ? 's' : ''}</strong>: title and image changes appear there too.`
+    note.style.display = 'block'
+  } else {
+    note.innerHTML = ''
+    note.style.display = 'none'
+  }
+}
 
 /** Tag chips + input in the link modal, editing `link._pendingTags` (saved with the link). */
 function setupModalTags(link) {

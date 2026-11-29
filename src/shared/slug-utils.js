@@ -61,3 +61,18 @@ export function uniqueSlug(title) {
   const slug = slugify(title, 50)
   return slug ? `${slug}-${Math.random().toString(36).substring(2, 6)}` : crypto.randomUUID().substring(0, 8)
 }
+
+/**
+ * presentation_data with the old slug remembered in previous_slugs, so links and printed QR codes
+ * that use the old short URL keep working (the public page redirects them to the new one).
+ * Returns null when nothing needs to change.
+ * @param {object} pd current presentation_data
+ * @param {string} oldSlug slug being replaced
+ * @param {string} newSlug slug being saved
+ */
+export function withPreviousSlug(pd, oldSlug, newSlug) {
+  if (!oldSlug || oldSlug === newSlug) return null
+  const prev = Array.isArray(pd?.previous_slugs) ? pd.previous_slugs : []
+  const list = [...prev.filter(s => s !== oldSlug && s !== newSlug), oldSlug].slice(-20)
+  return { ...(pd || {}), previous_slugs: list }
+}
