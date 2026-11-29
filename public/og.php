@@ -21,16 +21,21 @@ $SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZ
  * or [] on network error, timeout (5 s), HTTP error or a non-list response.
  * Callers must rawurlencode() any value they put into $path.
  */
+// Set when any lookup fails (timeout, network or HTTP error), so a temporary Supabase problem is
+// answered with 503 ("try later") instead of a 404 + noindex that would drop live pages from search.
+$supabaseFailed = false;
+
 function supabase_get(string $path): array {
-    global $SUPABASE_URL, $SUPABASE_ANON_KEY;
+    global $SUPABASE_URL, $SUPABASE_ANON_KEY, $supabaseFailed;
     $ctx = stream_context_create(['http' => [
         'header'  => "apikey: $SUPABASE_ANON_KEY\r\nAuthorization: Bearer $SUPABASE_ANON_KEY",
         'timeout' => 5,
     ]]);
     $json = @file_get_contents("$SUPABASE_URL/rest/v1/$path", false, $ctx);
-    if ($json === false) return [];
+    if ($json === false) { $supabaseFailed = true; return []; }
     $data = json_decode($json, true);
-    return (is_array($data) && array_is_list($data)) ? $data : [];
+    if (!is_array($data) || !array_is_list($data)) { $supabaseFailed = true; return []; }
+    return $data;
 }
 
 /**
@@ -130,7 +135,7 @@ if (preg_match('#^/u/([^/]+)/([^/]+)/?$#', $path, $matches)) {
             // Send crawlers to the current address with a permanent redirect.
             $renamed = supabase_get('link_lists?owner_id=eq.' . rawurlencode($ownerId)
                 . '&presentation_data->previous_slugs=cs.' . rawurlencode(json_encode([$slug], JSON_UNESCAPED_UNICODE))
-                . '&select=slug&limit=1');
+                . '&select=slug&order=created_at.asc&limit=1');
             if ($renamed && !empty($renamed[0]['slug'])) {
                 header('Location: /u/' . rawurlencode($username) . '/' . rawurlencode($renamed[0]['slug']), true, 301);
                 exit;
@@ -211,7 +216,12 @@ $canonicalUrl = $username !== null
     ? htmlspecialchars('https://academiqr.com' . $path, ENT_QUOTES, 'UTF-8')
     : $ogUrl;
 $noindex = !$found || $protected;
-if (!$found) {
+if (!$found && $supabaseFailed) {
+    // Couldn't look it up right now: tell crawlers to come back, don't call it missing
+    http_response_code(503);
+    header('Retry-After: 300');
+    $noindex = false;
+} elseif (!$found) {
     http_response_code(404);
     $ogTitle = 'Collection not found';
 }

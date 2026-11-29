@@ -135,6 +135,7 @@ async function checkUsernameOnboarding() {
           return
         }
 
+        currentUsername = val // so the New Collection dialog shows the real address straight away
         banner.remove()
       } catch (err) {
         console.error('Failed to set username:', err)
@@ -690,6 +691,8 @@ async function duplicateCollection(id) {
         qr_code_data: original.qr_code_data ?? null,
         presentation_data: {
           ...original.presentation_data,
+          // the copy must not answer the original's old addresses (old QR codes)
+          previous_slugs: undefined,
           title: (original.presentation_data?.title || 'Untitled') + ' (Copy)'
         },
         order_index: maxOrder + 100,
@@ -748,7 +751,7 @@ async function deleteCollection(id) {
     const { data } = await supabase.from('link_items').select('id').eq('list_id', id)
     linkIds = (data || []).map(l => l.id)
     dependents = await findDependentLinks(linkIds)
-  } catch (err) { console.warn('Dependent lookup failed:', err) }
+  } catch (err) { console.warn('Dependent lookup failed:', err); showToast("Couldn't check which other collections use these links, so nothing was deleted. Please try again.", 'error'); return }
   const others = new Set(dependents.map(d => d.list_id)).size
   const notice = others
     ? `\n\n${others} other collection${others > 1 ? 's use' : ' uses'} links from this one — ${others > 1 ? 'they' : 'it'} will keep a copy of those links as they are now.`

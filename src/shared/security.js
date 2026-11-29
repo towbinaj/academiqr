@@ -40,7 +40,7 @@ export function sanitizeCSSGradient(value) {
   const v = value.trim()
   // Whitelisted characters only: function names, numbers, units, hex colours, commas, parens.
   // Rejects quotes, semicolons, braces, angle brackets, backslashes and url().
-  if (!/^(repeating-)?(linear|radial|conic)-gradient\([\w\s#.,%()+-]*\)$/.test(v)) return ''
+  if (!/^(repeating-)?(linear|radial|conic)-gradient\([\w\s#.,%()+/-]*\)$/.test(v)) return ''
   if (/url\s*\(|expression|\/\*/i.test(v)) return ''
   return v
 }
@@ -84,6 +84,18 @@ export function sanitizeUrl(value) {
 export function sanitizeEmailHref(value) {
   if (!value || typeof value !== 'string') return ''
   const v = value.trim().replace(/^mailto:/i, '')
-  if (!/^[^\s@<>"'()]+@[^\s@<>"'()]+\.[^\s@<>"'()]+$/.test(v)) return ''
+  if (!/^[^\s@<>"()]+@[^\s@<>"'()]+\.[^\s@<>"'()]+$/.test(v)) return ''
   return 'mailto:' + v
+}
+
+/**
+ * A collection link's href: a web address (normalized as in sanitizeUrl), an email link
+ * (mailto:) or a phone link (tel:). Anything else — javascript:, data: … — gives ''.
+ */
+export function sanitizeLinkHref(value) {
+  if (!value || typeof value !== 'string') return ''
+  const v = value.trim()
+  if (/^mailto:/i.test(v)) return sanitizeEmailHref(v)
+  if (/^tel:/i.test(v)) return /^tel:\+?[\d\s().-]{3,30}$/i.test(v) ? v.replace(/\s+/g, '') : ''
+  return sanitizeUrl(v)
 }
