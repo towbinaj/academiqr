@@ -536,7 +536,7 @@ async function resolveFromUrl() {
       .from('profiles')
       .select('id')
       .eq('username', username)
-      .single()
+      .maybeSingle()
 
     if (!profileData) return null
 
@@ -546,9 +546,22 @@ async function resolveFromUrl() {
       .select('id')
       .eq('owner_id', profileData.id)
       .eq('slug', slug)
-      .single()
+      .maybeSingle()
+    if (collData?.id) return collData.id
 
-    return collData?.id || null
+    // Renamed collection? Old slugs are kept in presentation_data.previous_slugs so links and
+    // printed QR codes keep working: show it, and put the current address in the address bar.
+    const { data: renamed } = await supabase
+      .from('link_lists')
+      .select('id, slug')
+      .eq('owner_id', profileData.id)
+      .contains('presentation_data->previous_slugs', JSON.stringify([slug]))
+      .limit(1)
+    if (renamed?.[0]) {
+      if (!IS_PREVIEW) history.replaceState(null, '', `/u/${encodeURIComponent(username)}/${encodeURIComponent(renamed[0].slug)}`)
+      return renamed[0].id
+    }
+    return null
   }
 
   return null

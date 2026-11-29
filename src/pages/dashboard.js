@@ -9,7 +9,7 @@ import Sortable from 'sortablejs'
 import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-toggle.js'
 import { showToast } from '../shared/toast.js'
 import { renderTagChips, normalizeTag, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
-import { uniqueSlug } from '../shared/slug-utils.js'
+import { uniqueSlug, slugify } from '../shared/slug-utils.js'
 import { escapeHtml } from '../shared/security.js'
 import { findDependentLinks, detachDependentLinks } from '../shared/link-utils.js'
 
@@ -36,7 +36,8 @@ async function init() {
   await checkUsernameOnboarding()
 
   // Bind events
-  document.getElementById('new-collection-btn')?.addEventListener('click', createNewCollection)
+  document.getElementById('new-collection-btn')?.addEventListener('click', openNewCollectionDialog)
+  bindNewCollectionDialog()
 
   document.getElementById('collection-search')?.addEventListener('input', (e) => {
     searchQuery = e.target.value
@@ -53,6 +54,7 @@ async function checkUsernameOnboarding() {
       .eq('id', user.id)
       .single()
 
+    currentUsername = profile?.username || null
     if (profile?.username) return // Already set
 
     // Show onboarding banner
@@ -308,7 +310,7 @@ function renderCollections() {
         </button>
       </div>
     `
-    document.getElementById('empty-create-btn')?.addEventListener('click', createNewCollection)
+    document.getElementById('empty-create-btn')?.addEventListener('click', openNewCollectionDialog)
     return
   }
 
@@ -577,16 +579,69 @@ async function handleReorderEnd() {
 const generateSlug = uniqueSlug
 
 let creatingCollection = false // a double-click used to create two collections
+let currentUsername = null
 
-async function createNewCollection() {
+// ── New collection dialog: ask for the title first, so the slug (and so the QR code's URL)
+// comes from it instead of a random "untitled-xxxx" that tends to get printed as-is.
+function openNewCollectionDialog() {
+  const modal = document.getElementById('new-collection-modal')
+  if (!modal) return createNewCollection('')
+  const input = document.getElementById('new-collection-title')
+  input.value = ''
+  updateNewCollectionUrl()
+  modal.style.display = 'flex'
+  input.focus()
+}
+
+function closeNewCollectionDialog() {
+  const modal = document.getElementById('new-collection-modal')
+  if (modal) modal.style.display = 'none'
+}
+
+let pendingSlug = ''
+function updateNewCollectionUrl() {
+  const title = document.getElementById('new-collection-title')?.value.trim() || ''
+  pendingSlug = title ? generateSlug(title) : ''
+  const el = document.getElementById('new-collection-url')
+  if (el) el.textContent = `academiqr.com/u/${currentUsername || 'your-username'}/${pendingSlug || '…'}`
+}
+
+function bindNewCollectionDialog() {
+  const input = document.getElementById('new-collection-title')
+  // keep the random suffix stable while typing: only regenerate the readable part
+  input?.addEventListener('input', () => {
+    const title = input.value.trim()
+    const suffix = pendingSlug.match(/-([a-z0-9]{4})$/)?.[1]
+    const base = slugify(title, 50)
+    pendingSlug = base ? (suffix ? `${base}-${suffix}` : generateSlug(title)) : ''
+    const el = document.getElementById('new-collection-url')
+    if (el) el.textContent = `academiqr.com/u/${currentUsername || 'your-username'}/${pendingSlug || '…'}`
+  })
+  document.getElementById('new-collection-form')?.addEventListener('submit', (e) => {
+    e.preventDefault()
+    const title = input?.value.trim() || ''
+    if (!title) { input?.focus(); return }
+    createNewCollection(title, pendingSlug)
+  })
+  ;['new-collection-cancel', 'new-collection-close'].forEach(id =>
+    document.getElementById(id)?.addEventListener('click', closeNewCollectionDialog))
+  document.getElementById('new-collection-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'new-collection-modal') closeNewCollectionDialog()
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.getElementById('new-collection-modal')?.style.display === 'flex') closeNewCollectionDialog()
+  })
+}
+
+async function createNewCollection(title = '', slugOverride = '') {
   if (creatingCollection) return
   creatingCollection = true
-  const btns = document.querySelectorAll('#new-collection-btn, #empty-create-btn')
+  const btns = document.querySelectorAll('#new-collection-btn, #empty-create-btn, #new-collection-create')
   btns.forEach(b => { b.disabled = true })
   const minOrder = collections.reduce((min, c) => Math.min(min, c.order_index ?? 0), 0)
 
   try {
-    const slug = generateSlug('untitled')
+    const slug = slugOverride || generateSlug(title || 'untitled')
     const { data, error } = await supabase
       .from('link_lists')
       .insert({
@@ -594,7 +649,7 @@ async function createNewCollection() {
         slug,
         visibility: 'public',
         theme: {},
-        presentation_data: { title: 'Untitled Collection' },
+        presentation_data: { title: title || 'Untitled Collection' },
         order_index: minOrder - 100,
       })
       .select()

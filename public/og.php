@@ -125,6 +125,16 @@ if (preg_match('#^/u/([^/]+)/([^/]+)/?$#', $path, $matches)) {
         $colls = supabase_get('link_lists?owner_id=eq.' . rawurlencode($ownerId) . '&slug=eq.' . rawurlencode($slug) . '&select=id');
         if ($colls && count($colls) > 0) {
             $collectionId = $colls[0]['id'];
+        } else {
+            // Renamed collection: old slugs live in presentation_data.previous_slugs.
+            // Send crawlers to the current address with a permanent redirect.
+            $renamed = supabase_get('link_lists?owner_id=eq.' . rawurlencode($ownerId)
+                . '&presentation_data->previous_slugs=cs.' . rawurlencode(json_encode([$slug], JSON_UNESCAPED_UNICODE))
+                . '&select=slug&limit=1');
+            if ($renamed && !empty($renamed[0]['slug'])) {
+                header('Location: /u/' . rawurlencode($username) . '/' . rawurlencode($renamed[0]['slug']), true, 301);
+                exit;
+            }
         }
     }
 } else {

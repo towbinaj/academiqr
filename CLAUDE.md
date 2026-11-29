@@ -28,7 +28,7 @@ npm run check     # Unit tests + build + browser tests (run before pushing)
 - Auto-save uses debounced saves via `auto-save.js`; pass `capture` to snapshot form values at change time (and `keyOf` for per-item savers) — never read the DOM inside the save callback
 - Links use a 3-tier resolution: library default → collection override → display
 - Tags are normalized (lowercase, trimmed) via `tag-utils.js`
-- Slugs go through `slug-utils.js` (`slugify`; `slugFromField` leaves untouched legacy slugs alone)
+- Slugs go through `slug-utils.js` (`slugify`; `slugFromField` leaves untouched legacy slugs alone). Renamed slugs are kept in `presentation_data.previous_slugs` (`withPreviousSlug`) and public.js / og.php redirect old short URLs to the current one
 - Toast notifications via `toast.js` — never use alert()
 - Input sanitization via `security.js` — always sanitize user input before DOM insertion
 - Client-side rate limiting via `rate-limit.js` for auth attempts

@@ -14,12 +14,28 @@ test('duplicating a collection gives a readable slug', async ({ page, context })
     .toMatch(/^pediatric-liver-tumors-chop-copy-[a-z0-9]{4}$/)
 })
 
-test('a new collection gets an untitled-xxxx slug', async ({ page, context }) => {
+test('New Collection asks for the title first and builds the web address from it', async ({ page, context }) => {
   const { writes } = await mockSupabase(context, { signedIn: true, collections: [], links: [] })
   await page.goto('/src/pages/dashboard.html')
   await page.locator('#new-collection-btn').click()
-  await expect.poll(() => writes.find(w => w.table === 'link_lists' && w.method === 'POST')?.body?.slug)
-    .toMatch(/^untitled-[a-z0-9]{4}$/)
+  await expect(page.locator('#new-collection-modal')).toBeVisible()
+  await page.fill('#new-collection-title', 'AI in Imaging – RSNA 2026')
+  await expect(page.locator('#new-collection-url')).toHaveText(/academiqr\.com\/u\/drtest\/ai-in-imaging-rsna-2026-[a-z0-9]{4}$/)
+  const shown = (await page.locator('#new-collection-url').textContent()).split('/').pop()
+  await page.locator('#new-collection-create').click()
+  await expect.poll(() => writes.find(w => w.table === 'link_lists' && w.method === 'POST')?.body)
+    .toMatchObject({ slug: shown, presentation_data: { title: 'AI in Imaging – RSNA 2026' } })
+})
+
+test('New Collection needs a title (Create does nothing while empty)', async ({ page, context }) => {
+  const { writes } = await mockSupabase(context, { signedIn: true, collections: [], links: [] })
+  await page.goto('/src/pages/dashboard.html')
+  await page.locator('#new-collection-btn').click()
+  await page.locator('#new-collection-create').click()
+  await page.waitForTimeout(300)
+  expect(writes.filter(w => w.table === 'link_lists')).toHaveLength(0)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#new-collection-modal')).toBeHidden()
 })
 
 test('duplicate keeps the passkey, library connections, overrides, framing and tags', async ({ page, context }) => {
@@ -48,7 +64,9 @@ test('double-clicking New Collection creates only one collection', async ({ page
     return route.fallback()
   })
   await page.goto('/src/pages/dashboard.html')
-  await page.locator('#new-collection-btn').dblclick()
+  await page.locator('#new-collection-btn').click()
+  await page.fill('#new-collection-title', 'Talk')
+  await page.locator('#new-collection-create').dblclick()
   await page.waitForTimeout(1200)
   expect(writes.filter(w => w.table === 'link_lists' && w.method === 'POST')).toHaveLength(1)
 })

@@ -11,7 +11,7 @@ import { resolveLibraryDefaults, hasCustomOverrides, getDisplayTitle, getDisplay
 import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-toggle.js'
 import { compressAndUpload, listUserImages, LINK_IMAGE_SIZE } from '../shared/image-utils.js'
 import { createAutoSaver, registerAutoSaver, flushAll } from '../shared/auto-save.js'
-import { sanitizeSlugInput, slugFromField } from '../shared/slug-utils.js'
+import { sanitizeSlugInput, slugFromField, withPreviousSlug } from '../shared/slug-utils.js'
 import { showToast } from '../shared/toast.js'
 import { intOr } from '../shared/utils.js'
 import { escapeHtml, sanitizeUrl } from '../shared/security.js'
@@ -30,6 +30,7 @@ let presentationSaver = null
 let settingsSaver = null
 let linkSaver = null
 let themeSaver = null
+let confirmedSlug = null // slug change the user confirmed in the settings dialog
 
 // ── Shared Constants ──
 const CHEVRON_SVG = `<svg class="section-chevron" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd" /></svg>`
@@ -154,11 +155,15 @@ async function init() {
       } else if (visibility !== 'passkey') {
         updates.passkey_hash = null
       }
+      // Remember the old slug so the old short URL (and printed QR codes) keep working
+      const pdWithOld = withPreviousSlug(collection.presentation_data, collection.slug, slug)
+      if (pdWithOld) updates.presentation_data = pdWithOld
       const { error } = await supabase
         .from('link_lists')
         .update(updates)
         .eq('id', collection.id)
       if (error) throw error
+      if (pdWithOld) collection.presentation_data = { ...collection.presentation_data, previous_slugs: pdWithOld.previous_slugs }
       collection.visibility = visibility
       collection.slug = slug
       if (updates.passkey_hash !== undefined) collection.passkey_hash = updates.passkey_hash
@@ -184,7 +189,11 @@ async function init() {
       return {
         visibility,
         newPasskey,
-        slug: slugFromField(document.getElementById('collection-slug')?.value ?? '', collection.slug),
+        // A changed slug is only saved once confirmed (on blur), never by another setting's save
+        slug: (() => {
+          const typed = slugFromField(document.getElementById('collection-slug')?.value ?? '', collection.slug)
+          return (!collection.slug || typed === collection.slug || typed === confirmedSlug) ? typed : collection.slug
+        })(),
       }
     },
   })
@@ -787,7 +796,7 @@ function renderDetailsTab(container) {
   document.getElementById('copy-link-btn')?.addEventListener('click', copyCollectionLink)
 
   // Slug input — live URL preview + sanitize + warning + auto-save with confirmation
-  const originalSlug = collection.slug || ''
+  let originalSlug = collection.slug || ''
   document.getElementById('collection-slug')?.addEventListener('input', (e) => {
     const val = sanitizeSlugInput(e.target.value)
     if (e.target.value !== val) e.target.value = val
@@ -800,7 +809,7 @@ function renderDetailsTab(container) {
     }
     // Show warning if changing an existing slug
     if (status && originalSlug && val !== originalSlug) {
-      status.innerHTML = '<span style="color:#dc2626;"><i class="fas fa-exclamation-triangle"></i> Changing this slug will break QR codes and shared links that use the current short URL (download a new QR code afterwards).</span>'
+      status.innerHTML = '<span style="color:#b45309;"><i class="fas fa-info-circle"></i> The current address will keep working and send visitors (and printed QR codes) here. Download a fresh QR code when you can.</span>'
     } else if (status) {
       status.textContent = ''
     }
@@ -816,13 +825,11 @@ function renderDetailsTab(container) {
     const val = slugFromField(document.getElementById('collection-slug')?.value ?? '', originalSlug)
     if (originalSlug && val !== originalSlug && val) {
       const confirmed = confirm(
-        'You are changing this collection\'s URL slug.\n\n' +
-        'QR codes and shared links that use the current short URL will stop working,\n' +
-        'so re-download your QR code afterwards. (Older QR codes that use the long\n' +
-        'public.html?collection= link keep working.)\n\n' +
-        'Continue?'
+        slugChangeMessage(originalSlug, val)
       )
       if (confirmed) {
+        confirmedSlug = val
+        originalSlug = val
         settingsSaver.trigger()
       } else {
         document.getElementById('collection-slug').value = originalSlug
@@ -1011,6 +1018,15 @@ async function savePresentationData() {
   }
 }
 
+function slugChangeMessage(oldSlug, newSlug) {
+  const base = `academiqr.com/u/${profile?.username || 'you'}/`
+  return 'Change this collection\'s web address?\n\n' +
+    `Old: ${base}${oldSlug}\n` +
+    `New: ${base}${newSlug}\n\n` +
+    'The old address will keep working: visitors and printed QR codes are sent to the new one.\n' +
+    'Download a fresh QR code when you can.'
+}
+
 async function saveCollectionSettings() {
   const visibility = document.getElementById('collection-visibility')?.value || 'public'
   const newPasskey = document.getElementById('collection-passkey')?.value.trim()
@@ -1019,11 +1035,7 @@ async function saveCollectionSettings() {
   // Warn if slug is being changed
   if (slug !== collection.slug && collection.slug) {
     const confirmed = confirm(
-      'You are changing this collection\'s URL slug.\n\n' +
-      'QR codes and shared links that use the current short URL will stop working,\n' +
-      'so re-download your QR code afterwards. (Older QR codes that use the long\n' +
-      'public.html?collection= link keep working.)\n\n' +
-      'Continue?'
+      slugChangeMessage(collection.slug, slug)
     )
     if (!confirmed) return
   }
@@ -1042,6 +1054,8 @@ async function saveCollectionSettings() {
     } else if (visibility !== 'passkey') {
       updates.passkey_hash = null
     }
+    const pdWithOld = withPreviousSlug(collection.presentation_data, collection.slug, slug)
+    if (pdWithOld) updates.presentation_data = pdWithOld
 
     const { error } = await supabase
       .from('link_lists')
@@ -1049,6 +1063,7 @@ async function saveCollectionSettings() {
       .eq('id', collection.id)
 
     if (error) throw error
+    if (pdWithOld) collection.presentation_data = { ...collection.presentation_data, previous_slugs: pdWithOld.previous_slugs }
 
     collection.visibility = visibility
     collection.slug = slug
