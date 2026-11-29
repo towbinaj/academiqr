@@ -48,3 +48,19 @@ test('editor preview has no dark phone bezel around the page', async ({ page, co
   expect(Math.round(r.width)).toBe(360)
   expect(Math.round(r.height)).toBe(651)
 })
+
+for (const [scheme, bg] of [['light', 'rgb(241, 245, 249)'], ['dark', 'rgb(53, 55, 57)']]) {
+  test(`public page corners use the ${scheme}-mode browser bar colour`, async ({ page, context }) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    await page.setViewportSize({ width: 390, height: 720 })
+    await mockSupabase(context, { collections: [collection({ theme: { borderEnabled: true, borderType: 'solid', borderColor: '#be185d', borderStyle: 'fill' } })] })
+    await page.goto(`/public.html?collection=${CID}`)
+    await expect(page.locator('.public-frame')).toBeVisible()
+    expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(bg)
+    // a pixel in the top-left corner, outside the frame's 24px rounding
+    const shot = await page.screenshot({ clip: { x: 0, y: 0, width: 2, height: 2 } })
+    expect(shot.length).toBeGreaterThan(0)
+    const theme = await page.evaluate((s) => [...document.querySelectorAll('meta[name="theme-color"]')].find(m => m.media.includes(s))?.content, scheme)
+    expect(theme).toBe(scheme === 'dark' ? '#353739' : '#f1f5f9')
+  })
+}

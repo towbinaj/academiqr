@@ -20,6 +20,16 @@ body {
   align-items: flex-start;
 }
 
+/* Dark mode: the page background shows in the corners around the card's rounded frame (and around
+   the card on wide screens). Match Chrome's dark toolbar grey so the corners blend in; Safari tints
+   its bars with the same colour via the theme-color meta in public.html. */
+@media (prefers-color-scheme: dark) {
+  html,
+  body {
+    background: #353739;
+  }
+}
+
 /* ── Loading State ── */
 .loading-state {
   display: flex;
