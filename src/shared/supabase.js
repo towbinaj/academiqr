@@ -17,3 +17,19 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
     detectSessionInUrl: true
   }
 })
+
+/**
+ * Fetch every row of a query, 1000 at a time (the API returns at most 1000 rows per request).
+ * Throws on error instead of returning a silently partial result.
+ * @param {() => any} buildQuery returns a fresh query builder (range is added here)
+ */
+export async function fetchAllRows(buildQuery) {
+  const CHUNK = 1000
+  const rows = []
+  for (let from = 0; ; from += CHUNK) {
+    const { data, error } = await buildQuery().range(from, from + CHUNK - 1)
+    if (error) throw error
+    rows.push(...(data || []))
+    if (!data || data.length < CHUNK) return rows
+  }
+}

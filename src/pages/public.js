@@ -5,7 +5,7 @@
  */
 import { supabase } from '../shared/supabase.js'
 import { resolveLibraryDefaults, getDisplayTitle, getDisplayImageUrl, getDisplayImagePosition, getDisplayImageScale } from '../shared/link-utils.js'
-import { escapeHtml, clampNumber, sanitizeCSSColor, sanitizeCSSGradient, sanitizeCSSUrl, sanitizeUrl, sanitizeEmailHref } from '../shared/security.js'
+import { escapeHtml, clampNumber, sanitizeCSSColor, sanitizeCSSGradient, sanitizeCSSUrl, sanitizeUrl, sanitizeEmailHref, sanitizeLinkHref } from '../shared/security.js'
 
 const root = document.getElementById('public-root')
 
@@ -425,7 +425,7 @@ function renderPage(collection, links, profile) {
               const sc = getDisplayImageScale(link)
               const imgStyle = imageStyleAttrs(pos.x, pos.y, sc)
               const linkImgUrl = getDisplayImageUrl(link)
-              const linkHref = sanitizeUrl(link.url) || '#'
+              const linkHref = sanitizeLinkHref(link.url) || '#'
               const linkTitle = getDisplayTitle(link) || 'Untitled'
 
               return `
@@ -556,6 +556,7 @@ async function resolveFromUrl() {
       .select('id, slug')
       .eq('owner_id', profileData.id)
       .contains('presentation_data->previous_slugs', JSON.stringify([slug]))
+      .order('created_at', { ascending: true })
       .limit(1)
     if (renamed?.[0]) {
       if (!IS_PREVIEW) history.replaceState(null, '', `/u/${encodeURIComponent(username)}/${encodeURIComponent(renamed[0].slug)}`)

@@ -11,7 +11,7 @@ import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-t
 import { showToast } from '../shared/toast.js'
 import { intOr } from '../shared/utils.js'
 import { uniqueSlug } from '../shared/slug-utils.js'
-import { escapeHtml, sanitizeUrl } from '../shared/security.js'
+import { escapeHtml, sanitizeLinkHref } from '../shared/security.js'
 import { findDependentLinks, detachDependentLinks, dependentsNotice } from '../shared/link-utils.js'
 import { renderTagChips, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
 
@@ -504,6 +504,12 @@ async function toggleLinkActive(linkId, isActive) {
 // ── Filtered + Sorted Links ──
 function getFilteredLinks() {
   let results = [...allLinks]
+  // Search and sort on the title the row SHOWS (a synced copy shows its original's current title)
+  const titles = new Map()
+  const shownTitle = (link) => {
+    if (!titles.has(link.id)) titles.set(link.id, libraryDisplay(link).title || '')
+    return titles.get(link.id)
+  }
 
   // Tag filter
   if (filterTag) {
@@ -520,7 +526,7 @@ function getFilteredLinks() {
     } else {
       const q = searchQuery.toLowerCase()
       results = results.filter(link => {
-        const title = (link.title || '').toLowerCase()
+        const title = (shownTitle(link) || '').toLowerCase()
         const url = (link.url || '').toLowerCase()
         const collName = (link.link_lists?.presentation_data?.title || link.link_lists?.slug || '').toLowerCase()
         const tags = (link.tags || []).join(' ').toLowerCase()
@@ -547,9 +553,9 @@ function getFilteredLinks() {
       case 'created-asc':
         return new Date(a.created_at || 0) - new Date(b.created_at || 0)
       case 'title-asc':
-        return (a.title || '').localeCompare(b.title || '')
+        return shownTitle(a).localeCompare(shownTitle(b))
       case 'title-desc':
-        return (b.title || '').localeCompare(a.title || '')
+        return shownTitle(b).localeCompare(shownTitle(a))
       case 'collection-asc': {
         const ca = a.link_lists?.presentation_data?.title || a.link_lists?.slug || ''
         const cb = b.link_lists?.presentation_data?.title || b.link_lists?.slug || ''
@@ -711,7 +717,7 @@ function closeModal() {
 async function saveLink() {
   const title = document.getElementById('modal-link-title').value.trim()
   const rawUrl = document.getElementById('modal-link-url').value.trim()
-  const url = sanitizeUrl(rawUrl)
+  const url = sanitizeLinkHref(rawUrl)
   const imageUrl = document.getElementById('modal-link-image').value.trim()
   const collectionId = document.getElementById('modal-link-collection').value
   const imgPosX = intOr(document.getElementById('modal-img-pos-x')?.value, 50)
@@ -720,7 +726,7 @@ async function saveLink() {
 
   if (!title) { showToast('Please enter a title.', 'warning'); return }
   if (!rawUrl) { showToast('Please enter a URL.', 'warning'); return }
-  if (!url) { showToast("That doesn't look like a web address. Use something like https://example.com", 'warning'); return }
+  if (!url) { showToast("That doesn't look like a web address. Use something like https://example.com (or mailto:you@uni.edu / tel:+1…)", 'warning'); return }
   if (!collectionId) { showToast('Please select a collection.', 'warning'); return }
 
   // Get tags from pending state
@@ -947,7 +953,7 @@ async function bulkDelete() {
     return link && userCollIds.has(link.link_lists?.id || link.list_id)
   })
   let dependents = []
-  try { dependents = await findDependentLinks(validIds) } catch (err) { console.warn('Dependent lookup failed:', err) }
+  try { dependents = await findDependentLinks(validIds) } catch (err) { console.warn('Dependent lookup failed:', err); showToast("Couldn't check which other collections use these links, so nothing was deleted. Please try again.", 'error'); return }
   if (!confirm(`Delete ${count} selected link${count > 1 ? 's' : ''}? This cannot be undone.` + dependentsNotice(dependents))) return
 
   try {
@@ -1075,8 +1081,8 @@ async function deleteLink(linkId) {
   const link = allLinks.find(l => l.id === linkId)
   if (!link) return
   let dependents = []
-  try { dependents = await findDependentLinks([linkId]) } catch (err) { console.warn('Dependent lookup failed:', err) }
-  if (!confirm(`Delete "${link.title || 'this link'}"? This cannot be undone.` + dependentsNotice(dependents))) return
+  try { dependents = await findDependentLinks([linkId]) } catch (err) { console.warn('Dependent lookup failed:', err); showToast("Couldn't check which other collections use these links, so nothing was deleted. Please try again.", 'error'); return }
+  if (!confirm(`Delete "${libraryDisplay(link).title || 'this link'}"? This cannot be undone.` + dependentsNotice(dependents))) return
 
   try {
     // Freeze the current title/image into collections that follow this link

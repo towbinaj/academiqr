@@ -65,6 +65,7 @@ test('a link image that fails to load falls back to the link icon (no inline han
   await mockSupabase(context, {
     links: [link('aaaaaaaa-0000-4000-8000-00000000000a', 'Broken Image', { image_url: 'https://elsewhere.example/missing.png' })],
   })
+  await context.route('https://elsewhere.example/**', r => r.fulfill({ status: 404, body: '' }))
   await page.goto('/u/drtest/my-talk')
   await expect(page.locator('.public-link-image i.fa-link')).toBeVisible()
   const csp = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content')

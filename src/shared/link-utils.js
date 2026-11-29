@@ -130,13 +130,23 @@ export function getDisplayImageScale(link) {
  */
 export async function findDependentLinks(sourceIds) {
   if (!sourceIds?.length) return []
-  const { data, error } = await supabase
+  const rows = await inBatches(sourceIds, ids => supabase
     .from('link_items')
     .select('id, list_id, source_link_id, use_library_defaults')
-    .in('source_link_id', sourceIds)
-  if (error) throw error
+    .in('source_link_id', ids))
   const deleting = new Set(sourceIds)
-  return (data || []).filter(d => !deleting.has(d.id))
+  return rows.filter(d => !deleting.has(d.id))
+}
+
+/** Run an .in() query over many ids in batches of 100 (hundreds of UUIDs overflow the URL). */
+async function inBatches(ids, query) {
+  const out = []
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await query(ids.slice(i, i + 100))
+    if (error) throw error
+    out.push(...(data || []))
+  }
+  return out
 }
 
 /**
@@ -149,12 +159,11 @@ export async function findDependentLinks(sourceIds) {
 export async function detachDependentLinks(sourceIds, dependents) {
   dependents = (dependents ?? await findDependentLinks(sourceIds)).filter(d => d.use_library_defaults)
   if (dependents.length === 0) return
-  const { data: sources, error } = await supabase
+  const sources = await inBatches([...new Set(dependents.map(d => d.source_link_id))], ids => supabase
     .from('link_items')
     .select('id, title, url, image_url, image_position, image_scale')
-    .in('id', [...new Set(dependents.map(d => d.source_link_id))])
-  if (error) throw error
-  const byId = new Map((sources || []).map(s => [s.id, s]))
+    .in('id', ids))
+  const byId = new Map(sources.map(s => [s.id, s]))
   const results = await Promise.all(dependents.map(d => {
     const s = byId.get(d.source_link_id)
     if (!s) return { error: null }

@@ -255,7 +255,8 @@ async function handleEmailLogin(event) {
     }
   } finally {
     loginBtn.disabled = false
-    loginBtn.textContent = originalText
+    // From the current mode: sign-up may have switched the form to sign-in meanwhile
+    loginBtn.textContent = isSignUpMode ? 'Sign Up' : 'Sign In'
   }
 }
 

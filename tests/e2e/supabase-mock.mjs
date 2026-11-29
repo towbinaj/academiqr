@@ -66,10 +66,13 @@ export async function mockSupabase(context, data = {}) {
     }
 
     const single = (req.headers()['accept'] || '').includes('vnd.pgrst.object')
-    const eq = (col) => url.searchParams.get(col)?.replace(/^eq\./, '')
+    // eq.<value> filters only (neq./in./… on these columns are ignored or handled below)
+    const eq = (col) => { const v = url.searchParams.get(col); return v?.startsWith('eq.') ? v.slice(3) : undefined }
     let rows = []
     if (table === 'link_lists') {
       rows = collections.filter(c => (!eq('id') || c.id === eq('id')) && (!eq('slug') || c.slug === eq('slug')))
+      const neqId = url.searchParams.get('id')
+      if (neqId?.startsWith('neq.')) rows = rows.filter(c => c.id !== neqId.slice(4))
       const prev = url.searchParams.get('presentation_data->previous_slugs') // cs.["old-slug"]
       if (prev?.startsWith('cs.')) {
         const wanted = JSON.parse(prev.slice(3))

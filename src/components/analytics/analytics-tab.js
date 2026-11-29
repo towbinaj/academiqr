@@ -3,7 +3,7 @@
  * Displays page views, link clicks, social media clicks, and unique visitors.
  * Data sourced from page_views and link_clicks tables.
  */
-import { supabase } from '../../shared/supabase.js'
+import { supabase, fetchAllRows } from '../../shared/supabase.js'
 import { escapeHtml } from '../../shared/security.js'
 import { resolveLibraryDefaults, getDisplayTitle } from '../../shared/link-utils.js'
 import { showToast } from '../../shared/toast.js'
@@ -53,22 +53,6 @@ function parseLocalDate(dateStr, endOfDay = false) {
 }
 
 // ── Data Fetching ──
-
-/**
- * Fetch every matching row, 1000 at a time (the API returns at most 1000 rows per request, so
- * charts and breakdowns used to stop counting there while the totals kept going).
- * Throws on error instead of quietly showing zeros.
- */
-async function fetchAllRows(buildQuery) {
-  const CHUNK = 1000
-  const rows = []
-  for (let from = 0; ; from += CHUNK) {
-    const { data, error } = await buildQuery().range(from, from + CHUNK - 1)
-    if (error) throw error
-    rows.push(...(data || []))
-    if (!data || data.length < CHUNK) return rows
-  }
-}
 
 async function fetchAnalytics(userId, listId, dateFrom, dateTo) {
   const from = dateFrom ? parseLocalDate(dateFrom) : null

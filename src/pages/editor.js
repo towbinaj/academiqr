@@ -14,7 +14,7 @@ import { createAutoSaver, registerAutoSaver, flushAll } from '../shared/auto-sav
 import { sanitizeSlugInput, slugFromField, withPreviousSlug } from '../shared/slug-utils.js'
 import { showToast } from '../shared/toast.js'
 import { intOr } from '../shared/utils.js'
-import { escapeHtml, sanitizeUrl } from '../shared/security.js'
+import { escapeHtml, sanitizeLinkHref } from '../shared/security.js'
 import { renderTagChips, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
 
 let user = null
@@ -31,6 +31,7 @@ let settingsSaver = null
 let linkSaver = null
 let themeSaver = null
 let confirmedSlug = null // slug change the user confirmed in the settings dialog
+let slugStartedEmpty = false // collection had no slug when the settings form was shown: save as typed
 
 // ── Shared Constants ──
 const CHEVRON_SVG = `<svg class="section-chevron" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd" /></svg>`
@@ -127,6 +128,10 @@ async function init() {
   // ── Initialize auto-savers ──
   presentationSaver = createAutoSaver(async (presentationData) => {
     try {
+      // previous_slugs is written by the settings saver; take its latest value at save time so a
+      // presentation snapshot captured earlier can't erase old-address redirects
+      const prevSlugs = collection.presentation_data?.previous_slugs
+      if (prevSlugs) presentationData = { ...presentationData, previous_slugs: prevSlugs }
       const { error } = await supabase
         .from('link_lists')
         .update({ presentation_data: presentationData })
@@ -192,7 +197,7 @@ async function init() {
         // A changed slug is only saved once confirmed (on blur), never by another setting's save
         slug: (() => {
           const typed = slugFromField(document.getElementById('collection-slug')?.value ?? '', collection.slug)
-          return (!collection.slug || typed === collection.slug || typed === confirmedSlug) ? typed : collection.slug
+          return (slugStartedEmpty || typed === collection.slug || typed === confirmedSlug) ? typed : collection.slug
         })(),
       }
     },
@@ -209,7 +214,7 @@ async function init() {
       }
       // Normalize the address ("example.com" → "https://example.com"); while it's still being
       // typed / not a valid http(s) address, keep the last good URL rather than saving it.
-      const safeUrl = sanitizeUrl(url)
+      const safeUrl = sanitizeLinkHref(url)
       if (safeUrl) updates.url = safeUrl
       else if (!url) updates.url = ''
       // Always send the tag list when known, so removing the last tag is saved too
@@ -282,6 +287,9 @@ async function init() {
         .eq('id', collection.id)
       if (error) throw error
       collection.theme = newTheme
+      // the uploaded/picked background is now part of the saved theme; keeping it "pending"
+      // forced the Image type back on every later render (reverting gradient/solid choices)
+      if (collection._pendingBgImage && newTheme.backgroundImage === collection._pendingBgImage) collection._pendingBgImage = null
       renderPreview()
       return true
     } catch (err) {
@@ -797,6 +805,7 @@ function renderDetailsTab(container) {
 
   // Slug input — live URL preview + sanitize + warning + auto-save with confirmation
   let originalSlug = collection.slug || ''
+  slugStartedEmpty = !originalSlug
   document.getElementById('collection-slug')?.addEventListener('input', (e) => {
     const val = sanitizeSlugInput(e.target.value)
     if (e.target.value !== val) e.target.value = val
@@ -821,12 +830,15 @@ function renderDetailsTab(container) {
     }
   })
   // On blur, if slug changed from original, confirm before saving
-  document.getElementById('collection-slug')?.addEventListener('blur', () => {
+  document.getElementById('collection-slug')?.addEventListener('blur', async () => {
     const val = slugFromField(document.getElementById('collection-slug')?.value ?? '', originalSlug)
     if (originalSlug && val !== originalSlug && val) {
-      const confirmed = confirm(
+      // Two collections at the same address would both stop opening
+      const taken = await slugTakenByAnotherCollection(val)
+      const confirmed = !taken && confirm(
         slugChangeMessage(originalSlug, val)
       )
+      if (taken) showToast(`You already have a collection at …/${val}. Choose a different address.`, 'warning')
       if (confirmed) {
         confirmedSlug = val
         originalSlug = val
@@ -861,9 +873,9 @@ function renderDetailsTab(container) {
     document.getElementById('link-url')?.addEventListener('change', (e) => {
       const raw = e.target.value.trim()
       if (!raw) return
-      const safe = sanitizeUrl(raw)
+      const safe = sanitizeLinkHref(raw)
       if (safe && safe !== raw) { e.target.value = safe; linkSaver.trigger() }
-      else if (!safe) showToast("That doesn't look like a web address. Use something like https://example.com", 'warning')
+      else if (!safe) showToast("That doesn't look like a web address. Use something like https://example.com (or mailto:you@uni.edu / tel:+1…)", 'warning')
     })
     ;['link-title', 'link-url', 'link-image'].forEach(id => {
       document.getElementById(id)?.addEventListener('input', () => {
@@ -1018,6 +1030,14 @@ async function savePresentationData() {
   }
 }
 
+async function slugTakenByAnotherCollection(slug) {
+  try {
+    const { data } = await supabase.from('link_lists').select('id')
+      .eq('owner_id', user.id).eq('slug', slug).neq('id', collection.id).limit(1)
+    return !!data?.length
+  } catch { return false }
+}
+
 function slugChangeMessage(oldSlug, newSlug) {
   const base = `academiqr.com/u/${profile?.username || 'you'}/`
   return 'Change this collection\'s web address?\n\n' +
@@ -1033,6 +1053,10 @@ async function saveCollectionSettings() {
   const slug = slugFromField(document.getElementById('collection-slug')?.value ?? '', collection.slug)
 
   // Warn if slug is being changed
+  if (slug !== collection.slug && slug && await slugTakenByAnotherCollection(slug)) {
+    showToast(`You already have a collection at …/${slug}. Choose a different address.`, 'warning')
+    return
+  }
   if (slug !== collection.slug && collection.slug) {
     const confirmed = confirm(
       slugChangeMessage(collection.slug, slug)
@@ -1559,7 +1583,9 @@ function renderAppearanceTab(container) {
   })
 
   // ── Color preset buttons ──
-  container.addEventListener('click', (e) => {
+  // #tab-content outlives each render, so bind this delegated listener only once (it used to be
+  // added on every render, and one click then ran the preview + save several times)
+  if (!container.dataset.colorPresetsBound) container.addEventListener('click', (e) => {
     const preset = e.target.closest('.color-preset')
     if (!preset) return
     const color = preset.dataset.color
@@ -1573,6 +1599,7 @@ function renderAppearanceTab(container) {
     preset.classList.add('active')
     livePreviewTheme()
   })
+  container.dataset.colorPresetsBound = '1'
 
   // ── Gradient preset buttons ──
   container.querySelectorAll('.gradient-preset').forEach(btn => {
@@ -1791,8 +1818,8 @@ async function saveLink(linkId) {
 
   const title = document.getElementById('link-title')?.value.trim()
   const rawUrl = document.getElementById('link-url')?.value.trim()
-  const url = sanitizeUrl(rawUrl)
-  if (rawUrl && !url) { showToast("That doesn't look like a web address. Use something like https://example.com", 'warning'); return }
+  const url = sanitizeLinkHref(rawUrl)
+  if (rawUrl && !url) { showToast("That doesn't look like a web address. Use something like https://example.com (or mailto:you@uni.edu / tel:+1…)", 'warning'); return }
   const imageUrl = document.getElementById('link-image')?.value.trim()
 
   // Determine which mode this link is in
@@ -1858,8 +1885,8 @@ async function saveAsNewLibraryLink(linkId) {
   // Get current form values (the customized version)
   const title = document.getElementById('link-title')?.value.trim()
   const rawUrl = document.getElementById('link-url')?.value.trim()
-  const url = sanitizeUrl(rawUrl)
-  if (rawUrl && !url) { showToast("That doesn't look like a web address. Use something like https://example.com", 'warning'); return }
+  const url = sanitizeLinkHref(rawUrl)
+  if (rawUrl && !url) { showToast("That doesn't look like a web address. Use something like https://example.com (or mailto:you@uni.edu / tel:+1…)", 'warning'); return }
   const imageUrl = document.getElementById('link-image')?.value.trim()
   const imgPosX = intOr(document.getElementById('link-img-pos-x')?.value, 50)
   const imgPosY = intOr(document.getElementById('link-img-pos-y')?.value, 50)
@@ -1869,34 +1896,37 @@ async function saveAsNewLibraryLink(linkId) {
   if (!url) { showToast('Please enter a URL.', 'warning'); return }
 
   try {
-    const maxOrder = links.reduce((max, l) => Math.max(max, l.order_index || 0), 0)
-
-    const { data, error } = await supabase
-      .from('link_items')
-      .insert({
-        list_id: collection.id,
-        title,
-        url,
-        image_url: imageUrl || null,
-        image_position: { x: imgPosX, y: imgPosY },
-        image_scale: imgScale,
-        order_index: maxOrder + 100,
-        is_active: true,
-      })
-      .select()
-      .single()
-
+    // Turn THIS link into its own library link with the customized title/image (it used to insert
+    // a second row, so the collection showed the link twice). Other collections can then add it
+    // from the library; the original library link is left untouched.
+    linkSaver?.cancel() // a pending auto-save would write the old customization back
+    // If this is itself a library link others follow, freeze their current look first so
+    // rewriting its title/image here doesn't change those collections.
+    if (!link.source_link_id) await detachDependentLinks([link.id])
+    const updates = {
+      title,
+      url,
+      image_url: imageUrl || null,
+      image_position: { x: imgPosX, y: imgPosY },
+      image_scale: imgScale,
+      source_link_id: null,
+      use_library_defaults: false,
+      custom_overrides: null,
+      updated_at: new Date().toISOString(),
+    }
+    const { error } = await supabase.from('link_items').update(updates).eq('id', link.id)
     if (error) throw error
 
-    links.push(data)
-    linkSaver?.flush()
-    selectedLinkId = data.id
+    Object.assign(link, updates)
+    delete link._resolved_title
+    delete link._resolved_image_url
+    delete link._resolved_image_position
+    delete link._resolved_image_scale
     renderLinksList()
     renderTabContent()
     renderPreview()
     renderSidebar()
-
-    showSaveSuccess('save-as-library-btn')
+    showToast('Saved as a new library link.', 'success')
   } catch (error) {
     console.error('Failed to create library link:', error)
     showToast('Failed to create link: ' + error.message, 'error')
@@ -1907,7 +1937,7 @@ async function deleteLink(linkId) {
   const link = links.find(l => l.id === linkId)
   if (!link) return
   let dependents = []
-  try { dependents = await findDependentLinks([linkId]) } catch (err) { console.warn('Dependent lookup failed:', err) }
+  try { dependents = await findDependentLinks([linkId]) } catch (err) { console.warn('Dependent lookup failed:', err); showToast("Couldn't check which other collections use these links, so nothing was deleted. Please try again.", 'error'); return }
   if (!confirm(`Delete "${getDisplayTitle(link) || 'this link'}"?` + dependentsNotice(dependents))) return
 
   try {
@@ -1970,12 +2000,12 @@ function closeNewLinkModal() {
 async function saveNewLink() {
   const title = document.getElementById('new-link-title')?.value.trim()
   const rawUrl = document.getElementById('new-link-url')?.value.trim()
-  const url = sanitizeUrl(rawUrl)
+  const url = sanitizeLinkHref(rawUrl)
   const imageUrl = document.getElementById('new-link-image')?.value.trim()
 
   if (!title) { showToast('Please enter a title.', 'warning'); return }
   if (!rawUrl) { showToast('Please enter a URL.', 'warning'); return }
-  if (!url) { showToast("That doesn't look like a web address. Use something like https://example.com", 'warning'); return }
+  if (!url) { showToast("That doesn't look like a web address. Use something like https://example.com (or mailto:you@uni.edu / tel:+1…)", 'warning'); return }
 
   try {
     const maxOrder = links.reduce((max, l) => Math.max(max, l.order_index || 0), 0)
@@ -2358,6 +2388,7 @@ async function loadSavedThemes() {
         const theme = data.find(t => t.id === btn.dataset.themeId)
         if (theme && theme.theme_data) {
           collection.theme = { ...collection.theme, ...theme.theme_data }
+          if (theme.theme_data.backgroundType && theme.theme_data.backgroundType !== 'image') collection._pendingBgImage = null
           renderPreview()
           renderAppearanceTab(document.getElementById('tab-content'))
           themeSaver?.trigger() // the form now shows the applied theme; save it
