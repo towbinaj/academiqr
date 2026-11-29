@@ -1238,8 +1238,9 @@ function normalizeTheme(raw) {
     // v0.6.7 uses "gradientBorderEnabled" for the border toggle
     borderEnabled: borderOn,
     borderType: raw.borderType || 'solid',
-    // v0.6.7 may save borderStyle as CSS value ('solid') from computedStyle — normalize to 'fill'/'thin'
-    borderStyle: (raw.borderStyle === 'fill' || raw.borderStyle === 'thin') ? raw.borderStyle : 'fill',
+    // v0.6.7 may save borderStyle as CSS value ('solid') from computedStyle — normalize
+    // 'thin' 3px / 'fill' 8px (shown as Medium) / 'thick' 12px
+    borderStyle: ['thin', 'fill', 'thick'].includes(raw.borderStyle) ? raw.borderStyle : 'fill',
     borderColor: raw.borderColor || '#1A2F5B',
     borderWidth: raw.borderWidth || '1px',
     // v0.6.7 saves gradient as "borderGradientText", v1.0 uses "borderGradient"
@@ -1424,10 +1425,11 @@ function renderAppearanceTab(container) {
               </div>
             </div>
             <div class="form-group">
-              <label>Border Style</label>
-              <div class="radio-group">
-                <label class="radio-label"><input type="radio" name="border-style" value="fill" ${borderStyle === 'fill' ? 'checked' : ''}> Frame Fill</label>
-                <label class="radio-label"><input type="radio" name="border-style" value="thin" ${borderStyle === 'thin' ? 'checked' : ''}> Thin Border</label>
+              <label id="border-style-label">Border Width</label>
+              <div class="radio-group" role="radiogroup" aria-labelledby="border-style-label">
+                <label class="radio-label"><input type="radio" name="border-style" value="thin" ${borderStyle === 'thin' ? 'checked' : ''}> Thin</label>
+                <label class="radio-label"><input type="radio" name="border-style" value="fill" ${borderStyle === 'fill' ? 'checked' : ''}> Medium</label>
+                <label class="radio-label"><input type="radio" name="border-style" value="thick" ${borderStyle === 'thick' ? 'checked' : ''}> Thick</label>
               </div>
             </div>
 

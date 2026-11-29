@@ -7,6 +7,8 @@ const cases = [
   ['solid thin', { borderType: 'solid', borderColor: '#be185d', borderStyle: 'thin' }, '3px'],
   ['gradient fill', { borderType: 'gradient', borderGradient: gradient, borderStyle: 'fill' }, '8px'],
   ['gradient thin', { borderType: 'gradient', borderGradient: gradient, borderStyle: 'thin' }, '3px'],
+  ['solid thick', { borderType: 'solid', borderColor: '#be185d', borderStyle: 'thick' }, '12px'],
+  ['gradient thick', { borderType: 'gradient', borderGradient: gradient, borderStyle: 'thick' }, '12px'],
 ]
 
 for (const [name, theme, padding] of cases) {
@@ -23,6 +25,17 @@ for (const [name, theme, padding] of cases) {
     expect(s.shadow).toBe('none')
   })
 }
+
+test('editor Border Width options switch the preview between 3px, 8px and 12px', async ({ page, context }) => {
+  await mockSupabase(context, { signedIn: true, collections: [collection({ theme: { borderEnabled: true, borderType: 'solid', borderColor: '#be185d', borderStyle: 'fill' } })] })
+  await page.goto(`/src/pages/editor.html?id=${CID}`)
+  await page.locator('.tab[data-tab="appearance"]').click()
+  const frame = page.frameLocator('.phone-frame').locator('.public-frame')
+  for (const [value, padding] of [['thin', '3px'], ['thick', '12px'], ['fill', '8px']]) {
+    await page.locator(`input[name="border-style"][value="${value}"]`).check({ force: true })
+    await expect.poll(() => frame.evaluate(e => getComputedStyle(e).padding)).toBe(padding)
+  }
+})
 
 test('editor preview has no dark phone bezel around the page', async ({ page, context }) => {
   await mockSupabase(context, { signedIn: true, collections: [collection({ theme: { borderEnabled: true, borderType: 'solid', borderColor: '#be185d', borderStyle: 'thin' } })] })
