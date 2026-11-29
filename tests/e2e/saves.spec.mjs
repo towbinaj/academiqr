@@ -83,3 +83,32 @@ test.describe('profile', () => {
     await expect(page.locator('#username')).toBeDisabled()
   })
 })
+
+test('deleting a link that another collection follows warns, and freezes its current title there', async ({ page, context }) => {
+  const OTHER = '44444444-4444-4444-8444-444444444444'
+  const src = link('aaaaaaaa-0000-4000-8000-00000000000a', 'Current Title', { image_url: null })
+  const follower = link('cccccccc-0000-4000-8000-00000000000c', 'Old Snapshot', { list_id: OTHER, source_link_id: src.id, use_library_defaults: true })
+  const { writes } = await openEditor(page, context, { links: [src, LINK_B, follower] })
+  let message = ''
+  page.once('dialog', d => { message = d.message(); d.accept() })
+  await page.locator(`.link-item[data-link-id="${src.id}"]`).click()
+  await page.locator('#delete-link-btn').click()
+  await expect.poll(() => writes.find(w => w.method === 'DELETE')?.query ?? '').toContain(src.id)
+  expect(message).toMatch(/Used in 1 other collection/)
+  const patch = writes.find(w => w.method === 'PATCH' && w.query.includes(follower.id))
+  expect(patch.body).toMatchObject({ title: 'Current Title', source_link_id: null, use_library_defaults: false })
+  expect(writes.indexOf(patch)).toBeLessThan(writes.findIndex(w => w.method === 'DELETE'))
+})
+
+test('choosing Passkey without a code keeps the collection public until a code is entered', async ({ page, context }) => {
+  const { writes } = await openEditor(page, context)
+  await page.locator('.section-header[data-section="settings-section"]').click()
+  await page.selectOption('#collection-visibility', 'passkey')
+  await expect(page.locator('#passkey-hint')).toBeVisible()
+  await expect.poll(() => writes.filter(w => w.table === 'link_lists').at(-1)?.body, { timeout: 5000 }).toBeTruthy()
+  expect(writes.filter(w => w.table === 'link_lists').every(w => w.body.visibility !== 'passkey')).toBe(true)
+  await page.fill('#collection-passkey', 'RSNA26')
+  await expect.poll(() => writes.filter(w => w.table === 'link_lists').at(-1)?.body, { timeout: 5000 })
+    .toMatchObject({ visibility: 'passkey', passkey_hash: 'RSNA26' })
+  await expect(page.locator('#passkey-hint')).toBeHidden()
+})

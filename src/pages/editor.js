@@ -7,7 +7,7 @@ import { supabase } from '../shared/supabase.js'
 import { getParam, goToDashboard, navigate, getPublicUrl } from '../shared/router.js'
 import { renderQRCodeTab as renderQRTab } from '../components/qr-code/qr-tab.js'
 import { renderAnalyticsTab as renderAnalyticsModule } from '../components/analytics/analytics-tab.js'
-import { resolveLibraryDefaults, hasCustomOverrides, getDisplayTitle, getDisplayImageUrl, getDisplayImagePosition, getDisplayImageScale } from '../shared/link-utils.js'
+import { resolveLibraryDefaults, hasCustomOverrides, getDisplayTitle, getDisplayImageUrl, getDisplayImagePosition, getDisplayImageScale, findDependentLinks, detachDependentLinks, dependentsNotice } from '../shared/link-utils.js'
 import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-toggle.js'
 import { compressAndUpload, listUserImages, LINK_IMAGE_SIZE } from '../shared/image-utils.js'
 import { createAutoSaver, registerAutoSaver, flushAll } from '../shared/auto-save.js'
@@ -173,9 +173,17 @@ async function init() {
     capture: () => {
       const visibilityEl = document.getElementById('collection-visibility')
       if (!visibilityEl) return null // settings form not on screen: never fall back to defaults
+      const newPasskey = document.getElementById('collection-passkey')?.value.trim()
+      let visibility = visibilityEl.value || 'public'
+      // "Passkey" with no code would save a collection that is still open to everyone: keep the
+      // current visibility until a code is entered.
+      const needsCode = visibility === 'passkey' && !newPasskey && !collection.passkey_hash
+      const hint = document.getElementById('passkey-hint')
+      if (hint) hint.style.display = needsCode ? 'block' : 'none'
+      if (needsCode) visibility = collection.visibility === 'passkey' ? 'public' : (collection.visibility || 'public')
       return {
-        visibility: visibilityEl.value || 'public',
-        newPasskey: document.getElementById('collection-passkey')?.value.trim(),
+        visibility,
+        newPasskey,
         slug: slugFromField(document.getElementById('collection-slug')?.value ?? '', collection.slug),
       }
     },
@@ -601,12 +609,15 @@ function renderDetailsTab(container) {
           <select id="collection-visibility" class="form-select">
             <option value="public" ${visibility === 'public' ? 'selected' : ''}>Public — Anyone with the link</option>
             <option value="private" ${visibility === 'private' ? 'selected' : ''}>Private — Only you</option>
-            <option value="passkey" ${hasPasskey ? 'selected' : ''}>Passkey — Requires a code</option>
+            <option value="passkey" ${hasPasskey || visibility === 'passkey' ? 'selected' : ''}>Passkey — Requires a code</option>
           </select>
         </div>
         <div class="form-group" id="passkey-group" style="display:${hasPasskey || visibility === 'passkey' ? 'block' : 'none'}">
           <label for="collection-passkey">Passkey</label>
           <input type="text" id="collection-passkey" value="" placeholder="${hasPasskey ? '(unchanged — enter new to update)' : 'Enter passkey'}">
+          <p id="passkey-hint" class="field-hint" role="alert" style="display:${visibility === 'passkey' && !hasPasskey ? 'block' : 'none'}; color:#b45309;">
+            Enter a passkey — until you do, the collection stays open to anyone with the link.
+          </p>
         </div>
       </div>
     </div>
@@ -1015,6 +1026,11 @@ async function saveCollectionSettings() {
       'Continue?'
     )
     if (!confirmed) return
+  }
+
+  if (visibility === 'passkey' && !newPasskey && !collection.passkey_hash) {
+    showToast('Enter a passkey to protect this collection.', 'warning')
+    return
   }
 
   try {
@@ -1861,9 +1877,14 @@ async function saveAsNewLibraryLink(linkId) {
 
 async function deleteLink(linkId) {
   const link = links.find(l => l.id === linkId)
-  if (!link || !confirm(`Delete "${link.title || 'this link'}"?`)) return
+  if (!link) return
+  let dependents = []
+  try { dependents = await findDependentLinks([linkId]) } catch (err) { console.warn('Dependent lookup failed:', err) }
+  if (!confirm(`Delete "${getDisplayTitle(link) || 'this link'}"?` + dependentsNotice(dependents))) return
 
   try {
+    // Freeze the current title/image into collections that follow this link
+    await detachDependentLinks([linkId], dependents)
     const { error } = await supabase.from('link_items').delete().eq('id', linkId).eq('list_id', collection.id)
     if (error) throw error
 
@@ -2044,7 +2065,8 @@ async function addExistingLink(sourceLinkId) {
         image_scale: sourceLink.image_scale || null,
         order_index: maxOrder + 100,
         is_active: true,
-        source_link_id: sourceLinkId,
+        // follow the original library link (resolution only looks one hop up)
+        source_link_id: (sourceLink.use_library_defaults && sourceLink.source_link_id) || sourceLinkId,
         use_library_defaults: true
       })
       .select()

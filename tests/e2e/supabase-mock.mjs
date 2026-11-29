@@ -69,7 +69,16 @@ export async function mockSupabase(context, data = {}) {
     const eq = (col) => url.searchParams.get(col)?.replace(/^eq\./, '')
     let rows = []
     if (table === 'link_lists') rows = collections.filter(c => (!eq('id') || c.id === eq('id')) && (!eq('slug') || c.slug === eq('slug')))
-    else if (table === 'link_items') rows = links.filter(l => !eq('list_id') || l.list_id === eq('list_id'))
+    else if (table === 'link_items') {
+      // eq.<v> and in.(a,b) filters on list_id / id / source_link_id
+      const match = (row, col) => {
+        const f = url.searchParams.get(col)
+        if (!f) return true
+        if (f.startsWith('in.(')) return f.slice(4, -1).split(',').map(v => v.replace(/^"|"$/g, '')).includes(row[col])
+        return row[col] === f.replace(/^eq\./, '')
+      }
+      rows = links.filter(l => ['list_id', 'id', 'source_link_id'].every(c => match(l, c)))
+    }
     else if (table === 'user_themes') rows = data.themes ?? []
     else if (table === 'profiles') rows = (!eq('username') || profile.username === eq('username')) ? [profile] : []
     if (single) return rows.length ? json(rows[0]) : json({ code: 'PGRST116', message: 'no rows' }, 406)

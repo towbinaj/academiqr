@@ -122,3 +122,59 @@ export function getDisplayImageScale(link) {
   }
   return link.image_scale ?? link.imageScale ?? 100
 }
+
+/**
+ * Links in OTHER collections that follow one of these links as their library source.
+ * @param {string[]} sourceIds
+ * @returns {Promise<Array<{id: string, list_id: string, source_link_id: string, use_library_defaults: boolean}>>}
+ */
+export async function findDependentLinks(sourceIds) {
+  if (!sourceIds?.length) return []
+  const { data, error } = await supabase
+    .from('link_items')
+    .select('id, list_id, source_link_id, use_library_defaults')
+    .in('source_link_id', sourceIds)
+  if (error) throw error
+  const deleting = new Set(sourceIds)
+  return (data || []).filter(d => !deleting.has(d.id))
+}
+
+/**
+ * Before deleting library links, copy each one's current title and image into the links that
+ * follow it. Otherwise, once the source is gone (source_link_id → NULL), those links fall back
+ * to the snapshot taken when they were added and silently show an old title/image.
+ * @param {string[]} sourceIds links about to be deleted
+ * @param {Array} [dependents] result of findDependentLinks (fetched if omitted)
+ */
+export async function detachDependentLinks(sourceIds, dependents) {
+  dependents = (dependents ?? await findDependentLinks(sourceIds)).filter(d => d.use_library_defaults)
+  if (dependents.length === 0) return
+  const { data: sources, error } = await supabase
+    .from('link_items')
+    .select('id, title, url, image_url, image_position, image_scale')
+    .in('id', [...new Set(dependents.map(d => d.source_link_id))])
+  if (error) throw error
+  const byId = new Map((sources || []).map(s => [s.id, s]))
+  const results = await Promise.all(dependents.map(d => {
+    const s = byId.get(d.source_link_id)
+    if (!s) return { error: null }
+    return supabase.from('link_items').update({
+      title: s.title,
+      image_url: s.image_url,
+      image_position: s.image_position,
+      image_scale: s.image_scale,
+      source_link_id: null,
+      use_library_defaults: false,
+      updated_at: new Date().toISOString(),
+    }).eq('id', d.id)
+  }))
+  const failed = results.find(r => r.error)
+  if (failed) throw failed.error
+}
+
+/** " It's also used in 2 other collections, which will keep their current copy." (or '') */
+export function dependentsNotice(dependents) {
+  const lists = new Set((dependents || []).map(d => d.list_id))
+  if (lists.size === 0) return ''
+  return `\n\nUsed in ${lists.size} other collection${lists.size > 1 ? 's' : ''} — ${lists.size > 1 ? 'they' : 'it'} will keep a copy of the link as it is now.`
+}

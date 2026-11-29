@@ -11,6 +11,7 @@ import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-t
 import { showToast } from '../shared/toast.js'
 import { intOr } from '../shared/utils.js'
 import { escapeHtml, sanitizeUrl } from '../shared/security.js'
+import { findDependentLinks, detachDependentLinks, dependentsNotice } from '../shared/link-utils.js'
 import { renderTagChips, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
 
 let user = null
@@ -844,7 +845,7 @@ async function addLinkToCollection(linkId, collectionId) {
         image_scale: link.image_scale,
         order_index: maxOrder + 100,
         is_active: true,
-        source_link_id: link.id,
+        source_link_id: (link.use_library_defaults && link.source_link_id) || link.id, // follow the original library link
         use_library_defaults: true,
       })
 
@@ -863,16 +864,19 @@ async function addLinkToCollection(linkId, collectionId) {
 async function bulkDelete() {
   const count = selectedLinkIds.size
   if (count === 0) return
-  if (!confirm(`Delete ${count} selected link${count > 1 ? 's' : ''}? This cannot be undone.`)) return
+  const ids = Array.from(selectedLinkIds)
+  // Scope deletes to only links belonging to user's collections
+  const userCollIds = new Set(collections.map(c => c.id))
+  const validIds = ids.filter(id => {
+    const link = allLinks.find(l => l.id === id)
+    return link && userCollIds.has(link.link_lists?.id || link.list_id)
+  })
+  let dependents = []
+  try { dependents = await findDependentLinks(validIds) } catch (err) { console.warn('Dependent lookup failed:', err) }
+  if (!confirm(`Delete ${count} selected link${count > 1 ? 's' : ''}? This cannot be undone.` + dependentsNotice(dependents))) return
 
   try {
-    const ids = Array.from(selectedLinkIds)
-    // Scope deletes to only links belonging to user's collections
-    const userCollIds = new Set(collections.map(c => c.id))
-    const validIds = ids.filter(id => {
-      const link = allLinks.find(l => l.id === id)
-      return link && userCollIds.has(link.link_lists?.id || link.list_id)
-    })
+    await detachDependentLinks(validIds, dependents)
     // Supabase resolves with { error } instead of throwing: only drop rows that really deleted
     const results = await Promise.all(validIds.map(id => {
       const link = allLinks.find(l => l.id === id)
@@ -972,7 +976,7 @@ function bulkMove() {
           image_scale: link.image_scale,
           is_active: true,
           order_index: link.order_index,
-          source_link_id: link.id,
+          source_link_id: (link.use_library_defaults && link.source_link_id) || link.id, // follow the original library link
           use_library_defaults: true,
         }))
         const { error: insertError } = await supabase.from('link_items').insert(newLinks)
@@ -995,10 +999,13 @@ function bulkMove() {
 async function deleteLink(linkId) {
   const link = allLinks.find(l => l.id === linkId)
   if (!link) return
-  if (!confirm(`Delete "${link.title || 'this link'}"? This cannot be undone.`)) return
+  let dependents = []
+  try { dependents = await findDependentLinks([linkId]) } catch (err) { console.warn('Dependent lookup failed:', err) }
+  if (!confirm(`Delete "${link.title || 'this link'}"? This cannot be undone.` + dependentsNotice(dependents))) return
 
   try {
-    const link = allLinks.find(l => l.id === linkId)
+    // Freeze the current title/image into collections that follow this link
+    await detachDependentLinks([linkId], dependents)
     const listId = link?.link_lists?.id || link?.list_id
     const { error } = await supabase
       .from('link_items')
