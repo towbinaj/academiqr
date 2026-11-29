@@ -4,7 +4,7 @@
  * Matches v0.6.7 profile modal functionality as a dedicated page.
  */
 import { requireAuth, signOut, isUsernameAvailable } from '../shared/auth.js'
-import { supabase } from '../shared/supabase.js'
+import { supabase, fetchAllRows } from '../shared/supabase.js'
 import { navigate } from '../shared/router.js'
 import { compressAndUpload, listUserImages, deleteUserImages } from '../shared/image-utils.js'
 import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-toggle.js'
@@ -31,7 +31,9 @@ function objectsToSheetData(rows) {
 /** Array of flat objects -> RFC 4180 CSV (CRLF line endings). */
 function objectsToCsv(rows, headers = Object.keys(rows[0] || {})) {
   const cell = v => {
-    const s = v == null ? '' : String(v)
+    let s = v == null ? '' : String(v)
+    // Spreadsheet apps run cells starting with = + @ (or - before a non-number) as formulas
+    if (/^[=+@\t\r]/.test(s) || /^-[^\d.]/.test(s)) s = "'" + s
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
   }
   return [headers, ...rows.map(r => headers.map(h => r[h]))]
@@ -539,22 +541,25 @@ async function saveProfile() {
 // ── Delete Account ──
 // ── GDPR Data Export ──
 async function fetchAllUserData() {
-  const [profileRes, collectionsRes, linksRes, themesRes, viewsRes, clicksRes] = await Promise.all([
+  // Every table is fetched in full (the API caps each request at 1000 rows, so page views and
+  // clicks used to be cut off silently); any error aborts the export instead of exporting gaps.
+  const [profileRes, collections, links, themes, pageViews, linkClicks] = await Promise.all([
     supabase.from('profiles').select('*').eq('id', user.id).single(),
-    supabase.from('link_lists').select('*').eq('owner_id', user.id),
-    supabase.from('link_items').select('*, link_lists!inner(owner_id)').eq('link_lists.owner_id', user.id),
-    supabase.from('user_themes').select('*').eq('user_id', user.id),
-    supabase.from('page_views').select('*').eq('owner_id', user.id),
-    supabase.from('link_clicks').select('*').eq('owner_id', user.id),
+    fetchAllRows(() => supabase.from('link_lists').select('*').eq('owner_id', user.id).order('id')),
+    fetchAllRows(() => supabase.from('link_items').select('*, link_lists!inner(owner_id)').eq('link_lists.owner_id', user.id).order('id')),
+    fetchAllRows(() => supabase.from('user_themes').select('*').eq('user_id', user.id).order('id')),
+    fetchAllRows(() => supabase.from('page_views').select('*').eq('owner_id', user.id).order('viewed_at')),
+    fetchAllRows(() => supabase.from('link_clicks').select('*').eq('owner_id', user.id).order('clicked_at')),
   ])
+  if (profileRes.error) throw profileRes.error
 
   return {
     profile: profileRes.data || null,
-    collections: collectionsRes.data || [],
-    links: (linksRes.data || []).map(l => { const { link_lists, ...rest } = l; return rest }),
-    themes: themesRes.data || [],
-    page_views: viewsRes.data || [],
-    link_clicks: clicksRes.data || [],
+    collections,
+    links: links.map(l => { const { link_lists, ...rest } = l; return rest }),
+    themes,
+    page_views: pageViews,
+    link_clicks: linkClicks,
   }
 }
 
@@ -566,7 +571,7 @@ function downloadFile(blob, filename) {
   document.body.appendChild(a)
   a.click()
   document.body.removeChild(a)
-  URL.revokeObjectURL(url)
+  setTimeout(() => URL.revokeObjectURL(url), 10000) // revoking at once can cancel it in Firefox/Safari
 }
 
 async function withExportSpinner(btn, fn) {

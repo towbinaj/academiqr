@@ -9,15 +9,19 @@ const MAX_TAG_LENGTH = 30
 const MAX_TAGS_PER_ITEM = 10
 
 /**
- * Normalize a tag string: lowercase, trim, replace spaces with hyphens, strip invalid chars
+ * Normalize a tag string: lowercase, accents stripped (é → e), spaces/punctuation → one hyphen,
+ * letters and digits of any script kept ("Résumé" → "resume", "東京" stays, "AI & ML" → "ai-ml").
+ * (It used to keep only a–z/0–9: "Résumé" became "rsum" and non-Latin tags vanished.)
  */
 export function normalizeTag(tag) {
-  return tag
+  return String(tag ?? '')
+    .normalize('NFKD').replace(/\p{M}/gu, '')
     .toLowerCase()
     .trim()
-    .replace(/\s+/g, '-')
-    .replace(/[^a-z0-9\-]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
     .substring(0, MAX_TAG_LENGTH)
+    .replace(/-+$/, '')
 }
 
 /**

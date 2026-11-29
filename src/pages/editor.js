@@ -1559,7 +1559,9 @@ function renderAppearanceTab(container) {
   })
 
   // ── Color preset buttons ──
-  container.addEventListener('click', (e) => {
+  // #tab-content outlives each render, so bind this delegated listener only once (it used to be
+  // added on every render, and one click then ran the preview + save several times)
+  if (!container.dataset.colorPresetsBound) container.addEventListener('click', (e) => {
     const preset = e.target.closest('.color-preset')
     if (!preset) return
     const color = preset.dataset.color
@@ -1573,6 +1575,7 @@ function renderAppearanceTab(container) {
     preset.classList.add('active')
     livePreviewTheme()
   })
+  container.dataset.colorPresetsBound = '1'
 
   // ── Gradient preset buttons ──
   container.querySelectorAll('.gradient-preset').forEach(btn => {
@@ -1869,34 +1872,37 @@ async function saveAsNewLibraryLink(linkId) {
   if (!url) { showToast('Please enter a URL.', 'warning'); return }
 
   try {
-    const maxOrder = links.reduce((max, l) => Math.max(max, l.order_index || 0), 0)
-
-    const { data, error } = await supabase
-      .from('link_items')
-      .insert({
-        list_id: collection.id,
-        title,
-        url,
-        image_url: imageUrl || null,
-        image_position: { x: imgPosX, y: imgPosY },
-        image_scale: imgScale,
-        order_index: maxOrder + 100,
-        is_active: true,
-      })
-      .select()
-      .single()
-
+    // Turn THIS link into its own library link with the customized title/image (it used to insert
+    // a second row, so the collection showed the link twice). Other collections can then add it
+    // from the library; the original library link is left untouched.
+    linkSaver?.cancel() // a pending auto-save would write the old customization back
+    // If this is itself a library link others follow, freeze their current look first so
+    // rewriting its title/image here doesn't change those collections.
+    if (!link.source_link_id) await detachDependentLinks([link.id])
+    const updates = {
+      title,
+      url,
+      image_url: imageUrl || null,
+      image_position: { x: imgPosX, y: imgPosY },
+      image_scale: imgScale,
+      source_link_id: null,
+      use_library_defaults: false,
+      custom_overrides: null,
+      updated_at: new Date().toISOString(),
+    }
+    const { error } = await supabase.from('link_items').update(updates).eq('id', link.id)
     if (error) throw error
 
-    links.push(data)
-    linkSaver?.flush()
-    selectedLinkId = data.id
+    Object.assign(link, updates)
+    delete link._resolved_title
+    delete link._resolved_image_url
+    delete link._resolved_image_position
+    delete link._resolved_image_scale
     renderLinksList()
     renderTabContent()
     renderPreview()
     renderSidebar()
-
-    showSaveSuccess('save-as-library-btn')
+    showToast('Saved as a new library link.', 'success')
   } catch (error) {
     console.error('Failed to create library link:', error)
     showToast('Failed to create link: ' + error.message, 'error')
