@@ -381,6 +381,25 @@ body {
   text-align: center;
 }
 
+.passkey-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #1A2F5B;
+  margin-bottom: 6px;
+}
+
+.passkey-modal .passkey-error {
+  color: #b91c1c;
+  font-size: 0.85rem;
+  min-height: 1.2em;
+  margin-top: 8px;
+}
+
+.passkey-modal input[aria-invalid="true"] {
+  border-color: #b91c1c;
+}
+
+.passkey-modal h1,
 .passkey-modal h2 {
   font-size: 1.25rem;
   color: #1A2F5B;
@@ -389,7 +408,7 @@ body {
 
 .passkey-modal p {
   font-size: 0.875rem;
-  color: #64748b;
+  color: #475569;
   margin-bottom: 16px;
 }
 
@@ -418,4 +437,11 @@ body {
 
 .passkey-modal button:hover {
   background: #152547;
+}
+
+/* Passkey prompt on the dark-mode page background */
+@media (prefers-color-scheme: dark) {
+  .passkey-modal h1, .passkey-modal h2, .passkey-label, .passkey-modal .fa-lock { color: #e2e8f0 !important; }
+  .passkey-modal p { color: #cbd5e1; }
+  .passkey-modal .passkey-error { color: #fca5a5; }
 }

@@ -465,8 +465,13 @@ function renderPage(collection, links, profile) {
     onImgError(img, () => { img.parentElement.innerHTML = '<i class="fas fa-link" style="color:#6b7280"></i>' }))
 
   // ── Track link clicks ──
+  // 'click' doesn't fire for a middle-click ("open in new tab"), so count those via auxclick
+  const onOpen = (el, fn) => {
+    el.addEventListener('click', fn)
+    el.addEventListener('auxclick', (e) => { if (e.button === 1) fn() })
+  }
   root.querySelectorAll('.public-link-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
+    onOpen(btn, () => {
       const linkId = btn.dataset.linkId
       if (linkId) trackLinkClick(collection, linkId)
     })
@@ -474,7 +479,7 @@ function renderPage(collection, links, profile) {
 
   // ── Track social clicks ──
   root.querySelectorAll('.public-social-icon').forEach(icon => {
-    icon.addEventListener('click', () => {
+    onOpen(icon, () => {
       // Extract platform from class (e.g. "social_youtube" → "youtube")
       const classes = icon.className.split(' ')
       const platformClass = classes.find(c => c.startsWith('social_'))
@@ -486,30 +491,37 @@ function renderPage(collection, links, profile) {
 
 // ── Passkey Gate ──
 function showPasskeyPrompt(collection, onSuccess) {
+  // A real form with a visible label, so screen readers announce what the field is, and an
+  // alert region (present from the start) so a wrong passkey is announced, not only shown.
   root.innerHTML = `
-    <div class="passkey-modal">
-      <i class="fas fa-lock" style="font-size:2rem; color:#1A2F5B; margin-bottom:12px;"></i>
-      <h2>This collection is protected</h2>
-      <p>Enter the passkey to view this content.</p>
-      <input type="password" id="passkey-input" placeholder="Enter passkey" autofocus>
-      <button id="passkey-submit">Submit</button>
-      <p id="passkey-error" style="color:#ef4444; font-size:0.75rem; margin-top:8px; display:none;">Incorrect passkey. Try again.</p>
-    </div>
+    <form class="passkey-modal" id="passkey-form" novalidate>
+      <i class="fas fa-lock" aria-hidden="true" style="font-size:2rem; color:#1A2F5B; margin-bottom:12px;"></i>
+      <h1 class="passkey-heading">This collection is protected</h1>
+      <p id="passkey-help">Enter the passkey shown by the presenter to view the links.</p>
+      <label for="passkey-input" class="passkey-label">Passkey</label>
+      <input type="text" id="passkey-input" name="passkey" aria-describedby="passkey-help passkey-error"
+             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+      <button type="submit" id="passkey-submit">View links</button>
+      <p id="passkey-error" class="passkey-error" role="alert" aria-live="assertive"></p>
+    </form>
   `
+  const input = document.getElementById('passkey-input')
+  const error = document.getElementById('passkey-error')
+  input?.focus()
 
-  const submit = () => {
-    const val = document.getElementById('passkey-input')?.value || ''
-    // Simple comparison — passkey is a shared conference access code, not a password
-    if (val === collection.passkey_hash) {
+  document.getElementById('passkey-form')?.addEventListener('submit', (e) => {
+    e.preventDefault()
+    // Simple comparison — passkey is a shared presentation access code, not a password.
+    // Surrounding spaces (easy to type on a phone) are ignored.
+    const val = (input?.value || '').trim()
+    if (val && val === String(collection.passkey_hash).trim()) {
       onSuccess()
-    } else {
-      document.getElementById('passkey-error').style.display = 'block'
+      return
     }
-  }
-
-  document.getElementById('passkey-submit')?.addEventListener('click', submit)
-  document.getElementById('passkey-input')?.addEventListener('keydown', e => {
-    if (e.key === 'Enter') submit()
+    error.textContent = val ? 'That passkey isn’t right. Check it and try again.' : 'Enter the passkey to continue.'
+    input.setAttribute('aria-invalid', 'true')
+    input.select()
+    input.focus()
   })
 }
 
@@ -636,6 +648,7 @@ function initPreview() {
     e.stopPropagation()
     if (!a.href.startsWith('mailto:')) { a.target = '_blank'; a.rel = 'noopener noreferrer' }
   }, true)
+  root.addEventListener('auxclick', (e) => { if (e.target.closest('a')) e.stopPropagation() }, true)
   window.parent.postMessage({ type: 'academiqr-preview-ready' }, location.origin)
 }
 

@@ -80,14 +80,24 @@ function imageStyleAttrs(x = 50, y = 50, scale = 100) {
 
 function setupSectionToggle(container) {
   container.querySelectorAll('.section-header').forEach(header => {
-    header.addEventListener('click', () => {
-      const sectionId = header.dataset.section
-      const content = document.getElementById(sectionId)
+    const content = document.getElementById(header.dataset.section)
+    // Section headers are divs: make them reachable and operable from the keyboard too
+    header.setAttribute('role', 'button')
+    header.setAttribute('tabindex', '0')
+    header.setAttribute('aria-controls', header.dataset.section)
+    header.setAttribute('aria-expanded', String(!!content && !content.classList.contains('collapsed')))
+    const toggle = () => {
       const chevron = header.querySelector('.section-chevron')
       if (content && chevron) {
         content.classList.toggle('collapsed')
         chevron.classList.toggle('collapsed')
+        header.setAttribute('aria-expanded', String(!content.classList.contains('collapsed')))
       }
+    }
+    header.addEventListener('click', toggle)
+    header.addEventListener('keydown', (e) => {
+      if (e.target !== header) return
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle() }
     })
   })
 }
@@ -458,8 +468,10 @@ function renderLinksList() {
 
     return `
       <div class="link-item ${isSelected ? 'selected' : ''} ${!isActive ? 'inactive' : ''}"
-           data-link-id="${link.id}" data-index="${index}">
-        <div class="link-drag-handle" title="Drag to reorder">
+           data-link-id="${link.id}" data-index="${index}"
+           tabindex="0" role="listitem" aria-describedby="links-keyboard-help" ${isSelected ? 'aria-current="true"' : ''}
+           aria-label="${escapeHtml(`${getDisplayTitle(link) || 'Untitled Link'} — link ${index + 1} of ${links.length}${isActive ? '' : ', hidden'}`)}">
+        <div class="link-drag-handle" title="Drag to reorder (or Alt+↑ / Alt+↓)" aria-hidden="true">
           <i class="fas fa-grip-vertical"></i>
         </div>
         ${getDisplayImageUrl(link) ? `
@@ -478,23 +490,50 @@ function renderLinksList() {
           <div class="link-url">${escapeHtml(truncateUrl(link.url || ''))}</div>
         </div>
         <div class="link-actions">
-          <button class="btn-icon link-toggle" data-link-id="${link.id}" title="${isActive ? 'Active' : 'Inactive'}">
-            <i class="fas ${isActive ? 'fa-toggle-on' : 'fa-toggle-off'}"></i>
+          <button class="btn-icon link-toggle" data-link-id="${link.id}" title="${isActive ? 'Active' : 'Inactive'}"
+                  aria-label="${escapeHtml(`Show “${getDisplayTitle(link) || 'Untitled Link'}” on the public page`)}" aria-pressed="${isActive}">
+            <i class="fas ${isActive ? 'fa-toggle-on' : 'fa-toggle-off'}" aria-hidden="true"></i>
           </button>
         </div>
       </div>
     `
   }).join('')
 
+  container.setAttribute('role', 'list')
+  container.setAttribute('aria-label', 'Links in this collection')
+  ensureLinksKeyboardHelp(container)
+
+  const selectItem = (item) => {
+    linkSaver?.flush() // pending edits were captured for the previous link; save them now
+    selectedLinkId = item.dataset.linkId
+    renderLinksList()
+    renderTabContent()
+    scrollToLinkEditor()
+  }
+
   // Bind link item clicks — select link
   container.querySelectorAll('.link-item').forEach(item => {
     item.addEventListener('click', (e) => {
       if (e.target.closest('.link-toggle') || e.target.closest('.link-drag-handle')) return
-      linkSaver?.flush() // pending edits were captured for the previous link; save them now
-      selectedLinkId = item.dataset.linkId
-      renderLinksList()
-      renderTabContent()
-      scrollToLinkEditor()
+      selectItem(item)
+    })
+    // Keyboard: Enter/Space edit, ↑/↓ move focus, Alt+↑/↓ reorder (drag-and-drop was the only way)
+    item.addEventListener('keydown', (e) => {
+      if (e.target !== item) return // keys inside the toggle button
+      const index = parseInt(item.dataset.index, 10)
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        selectItem(item)
+      } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.altKey) {
+        e.preventDefault()
+        const to = index + (e.key === 'ArrowUp' ? -1 : 1)
+        if (to < 0 || to >= links.length) return
+        moveLink(index, to, { focus: true })
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault()
+        const next = container.querySelector(`.link-item[data-index="${index + (e.key === 'ArrowUp' ? -1 : 1)}"]`)
+        next?.focus()
+      }
     })
   })
 
@@ -2262,33 +2301,54 @@ function initDragAndDrop() {
       e.preventDefault()
       const targetIndex = parseInt(item.dataset.index)
       if (draggedIndex === null || draggedIndex === targetIndex) return
-
-      const [moved] = links.splice(draggedIndex, 1)
-      links.splice(targetIndex, 0, moved)
-
-      links.forEach((link, i) => {
-        link.order_index = (i + 1) * 100
-      })
-
-      renderLinksList()
-      renderPreview()
-
-      try {
-        // Supabase resolves with { error } instead of throwing, so check every result
-        const results = await Promise.all(links.map(link =>
-          supabase
-            .from('link_items')
-            .update({ order_index: link.order_index })
-            .eq('id', link.id)
-        ))
-        const failed = results.find(r => r.error)
-        if (failed) throw failed.error
-      } catch (error) {
-        console.error('Failed to save order:', error)
-        showToast("Couldn't save the new link order — reload the page and try again.", 'error')
-      }
+      moveLink(draggedIndex, targetIndex)
     })
   })
+}
+
+/** Small screen-reader help + live region for the link list (created once) */
+function ensureLinksKeyboardHelp(container) {
+  if (document.getElementById('links-keyboard-help')) return
+  const help = document.createElement('p')
+  help.id = 'links-keyboard-help'
+  help.className = 'sr-only'
+  help.textContent = 'Press Enter to edit. Use the up and down arrows to move between links, and Alt with the up or down arrow to change the order.'
+  const live = document.createElement('p')
+  live.id = 'links-live'
+  live.className = 'sr-only'
+  live.setAttribute('aria-live', 'polite')
+  container.after(help, live)
+}
+
+/** Move a link in the list (drag-and-drop or Alt+arrow) and save the new order */
+async function moveLink(from, to, { focus = false } = {}) {
+  const [moved] = links.splice(from, 1)
+  links.splice(to, 0, moved)
+
+  links.forEach((link, i) => {
+    link.order_index = (i + 1) * 100
+  })
+
+  renderLinksList()
+  renderPreview()
+  if (focus) document.querySelector(`#links-list .link-item[data-index="${to}"]`)?.focus()
+  const live = document.getElementById('links-live')
+  if (live) live.textContent = `Moved to position ${to + 1} of ${links.length}.`
+
+  try {
+    // Supabase resolves with { error } instead of throwing, so check every result
+    const results = await Promise.all(links.map(link =>
+      supabase
+        .from('link_items')
+        .update({ order_index: link.order_index })
+        .eq('id', link.id)
+    ))
+    const failed = results.find(r => r.error)
+    if (failed) throw failed.error
+  } catch (error) {
+    console.error('Failed to save order:', error)
+    showToast("Couldn't save the new link order — reload the page and try again.", 'error')
+  }
 }
 
 function getThemeFromForm() {
