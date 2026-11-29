@@ -273,18 +273,16 @@ function renderPage(collection, links, profile) {
     bgStyle = `background: ${nt.backgroundColor};`
   }
 
-  // Border frame style
+  // Border frame style. "Frame fill" = 8px frame in the border colour/gradient; "Thin border" = the
+  // same colour/gradient at 3px (previously thin painted an 8px inset shadow over the 8px frame, so
+  // it looked identical to fill, and it was ignored for gradients)
   let frameStyle = 'background: #1e293b;'
+  let frameClass = ''
   if (nt.borderEnabled) {
-    if (nt.borderType === 'gradient' && nt.borderGradient) {
-      frameStyle = `background: ${nt.borderGradient};`
-    } else {
-      if (nt.borderStyle === 'thin') {
-        frameStyle = `background: #1e293b; box-shadow: inset 0 0 0 8px ${nt.borderColor};`
-      } else {
-        frameStyle = `background: ${nt.borderColor};`
-      }
-    }
+    frameStyle = (nt.borderType === 'gradient' && nt.borderGradient)
+      ? `background: ${nt.borderGradient};`
+      : `background: ${nt.borderColor};`
+    if (nt.borderStyle === 'thin') frameClass = ' public-frame--thin'
   }
 
   // Profile photo
@@ -349,7 +347,7 @@ function renderPage(collection, links, profile) {
 
   root.innerHTML = `
     <div class="public-wrapper">
-      <div class="public-frame" style="${frameStyle}">
+      <div class="public-frame${frameClass}" style="${frameStyle}">
         <div class="public-screen" style="${bgStyle}">
 
           <!-- Header -->
