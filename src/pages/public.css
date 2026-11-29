@@ -116,6 +116,15 @@ body {
   }
 }
 
+/* Thin border: 3px frame; the screen's corners stay concentric (24px - 3px) */
+.public-frame--thin {
+  padding: 3px;
+}
+.public-frame--thin .public-screen {
+  height: calc(100dvh - 6px);
+  border-radius: 21px;
+}
+
 /* ── Screen Content ── */
 .public-screen {
   height: calc(100dvh - 16px);
@@ -129,7 +138,8 @@ body {
 }
 
 @media (min-width: 480px) {
-  .public-screen {
+  .public-screen,
+  .public-frame--thin .public-screen {
     height: auto;
     min-height: 580px;
   }
