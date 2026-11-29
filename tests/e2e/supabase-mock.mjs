@@ -52,6 +52,10 @@ export async function mockSupabase(context, data = {}) {
       writes.push({ method: 'UPLOAD', table: 'storage', query: key, body: null })
       return json({ Key: key, Id: 'mock-upload' })
     }
+    if (url.pathname === '/rest/v1/rpc/username_available') {
+      const { name } = JSON.parse(req.postData() || '{}')
+      return json(name !== profile.username)
+    }
     if (url.pathname === '/functions/v1/rate-limit-check') return json({ allowed: true, isLocked: false, remainingTime: 0 })
 
     if (method !== 'GET' && method !== 'HEAD') {

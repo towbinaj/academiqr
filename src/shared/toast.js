@@ -2,6 +2,7 @@
  * Toast Notification System
  * Unified feedback for success, error, warning, and info messages
  */
+import { escapeHtml } from './security.js'
 
 const TOAST_TYPES = {
   success: { icon: 'fa-check-circle', color: '#22c55e', duration: 4000 },
@@ -93,8 +94,3 @@ function removeToast(toast) {
   setTimeout(() => toast.remove(), 400)
 }
 
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}

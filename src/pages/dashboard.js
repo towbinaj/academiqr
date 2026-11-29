@@ -2,7 +2,7 @@
  * Dashboard Page — Collection cards grid
  * Features: search across collection + link fields, drag-and-drop reorder via handle
  */
-import { requireAuth, signOut } from '../shared/auth.js'
+import { requireAuth, signOut, isUsernameAvailable } from '../shared/auth.js'
 import { supabase } from '../shared/supabase.js'
 import { goToEditor, navigate } from '../shared/router.js'
 import Sortable from 'sortablejs'
@@ -10,6 +10,7 @@ import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-t
 import { showToast } from '../shared/toast.js'
 import { renderTagChips, normalizeTag, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
 import { slugify } from '../shared/slug-utils.js'
+import { escapeHtml } from '../shared/security.js'
 
 let user = null
 let collections = []
@@ -93,8 +94,7 @@ async function checkUsernameOnboarding() {
       status.style.color = '#64748b'
       clearTimeout(timeout)
       timeout = setTimeout(async () => {
-        const { data } = await supabase.from('profiles').select('id').eq('username', val).limit(1)
-        if (data && data.length > 0) {
+        if (!(await isUsernameAvailable(val))) {
           status.textContent = 'Username is taken'
           status.style.color = '#ef4444'
         } else {
@@ -684,11 +684,6 @@ async function deleteCollection(id) {
 }
 
 // ── Helpers ──
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}
 
 // ── Start ──
 init()

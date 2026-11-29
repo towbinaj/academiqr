@@ -3,7 +3,7 @@
  * Edit display name, profile photo, social links.
  * Matches v0.6.7 profile modal functionality as a dedicated page.
  */
-import { requireAuth, signOut } from '../shared/auth.js'
+import { requireAuth, signOut, isUsernameAvailable } from '../shared/auth.js'
 import { supabase } from '../shared/supabase.js'
 import { navigate } from '../shared/router.js'
 import { compressAndUpload, listUserImages, deleteUserImages } from '../shared/image-utils.js'
@@ -11,6 +11,7 @@ import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-t
 import { showToast } from '../shared/toast.js'
 import { createAutoSaver, registerAutoSaver } from '../shared/auto-save.js'
 import Sortable from 'sortablejs'
+import { escapeHtml } from '../shared/security.js'
 // write-excel-file is lazy-loaded only when the user exports to Excel
 let writeExcelFile = null
 async function loadExcelWriter() {
@@ -38,11 +39,6 @@ function objectsToCsv(rows, headers = Object.keys(rows[0] || {})) {
     .join('\r\n') + '\r\n'
 }
 
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}
 
 let user = null
 let profile = null
@@ -756,12 +752,7 @@ function bindEvents() {
         status.className = 'username-status available'
         return
       }
-      const { data } = await supabase
-        .from('profiles')
-        .select('id')
-        .eq('username', val)
-        .limit(1)
-      if (data && data.length > 0) {
+      if (!(await isUsernameAvailable(val))) {
         status.textContent = 'Username is taken'
         status.className = 'username-status taken'
       } else {

@@ -13,6 +13,7 @@ import { compressAndUpload, listUserImages, LINK_IMAGE_SIZE } from '../shared/im
 import { createAutoSaver, registerAutoSaver, flushAll } from '../shared/auto-save.js'
 import { sanitizeSlugInput, slugFromField } from '../shared/slug-utils.js'
 import { showToast } from '../shared/toast.js'
+import { escapeHtml, sanitizeUrl } from '../shared/security.js'
 import { renderTagChips, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
 
 let user = null
@@ -186,9 +187,13 @@ async function init() {
       if (!link) return true // deleted meanwhile; nothing to save
 
       const updates = {
-        url,
         use_library_defaults: useLibraryDefaults,
       }
+      // Normalize the address ("example.com" → "https://example.com"); while it's still being
+      // typed / not a valid http(s) address, keep the last good URL rather than saving it.
+      const safeUrl = sanitizeUrl(url)
+      if (safeUrl) updates.url = safeUrl
+      else if (!url) updates.url = ''
       // Only include tags if they exist (column may not exist before migration)
       if (tags && tags.length > 0) {
         updates.tags = tags
@@ -836,6 +841,14 @@ function renderDetailsTab(container) {
     document.getElementById('delete-link-btn')?.addEventListener('click', () => deleteLink(linkId))
 
     // Auto-save link fields on input/change
+    // Show the normalized address once the field is left (and flag ones that can't be used)
+    document.getElementById('link-url')?.addEventListener('change', (e) => {
+      const raw = e.target.value.trim()
+      if (!raw) return
+      const safe = sanitizeUrl(raw)
+      if (safe && safe !== raw) { e.target.value = safe; linkSaver.trigger() }
+      else if (!safe) showToast("That doesn't look like a web address. Use something like https://example.com", 'warning')
+    })
     ;['link-title', 'link-url', 'link-image'].forEach(id => {
       document.getElementById(id)?.addEventListener('input', () => {
         linkSaver.trigger()
@@ -1736,7 +1749,9 @@ async function saveLink(linkId) {
   if (!link) return
 
   const title = document.getElementById('link-title')?.value.trim()
-  const url = document.getElementById('link-url')?.value.trim()
+  const rawUrl = document.getElementById('link-url')?.value.trim()
+  const url = sanitizeUrl(rawUrl)
+  if (rawUrl && !url) { showToast("That doesn't look like a web address. Use something like https://example.com", 'warning'); return }
   const imageUrl = document.getElementById('link-image')?.value.trim()
 
   // Determine which mode this link is in
@@ -1801,7 +1816,9 @@ async function saveAsNewLibraryLink(linkId) {
 
   // Get current form values (the customized version)
   const title = document.getElementById('link-title')?.value.trim()
-  const url = document.getElementById('link-url')?.value.trim()
+  const rawUrl = document.getElementById('link-url')?.value.trim()
+  const url = sanitizeUrl(rawUrl)
+  if (rawUrl && !url) { showToast("That doesn't look like a web address. Use something like https://example.com", 'warning'); return }
   const imageUrl = document.getElementById('link-image')?.value.trim()
   const imgPosX = parseInt(document.getElementById('link-img-pos-x')?.value) || 50
   const imgPosY = parseInt(document.getElementById('link-img-pos-y')?.value) || 50
@@ -1905,11 +1922,13 @@ function closeNewLinkModal() {
 
 async function saveNewLink() {
   const title = document.getElementById('new-link-title')?.value.trim()
-  const url = document.getElementById('new-link-url')?.value.trim()
+  const rawUrl = document.getElementById('new-link-url')?.value.trim()
+  const url = sanitizeUrl(rawUrl)
   const imageUrl = document.getElementById('new-link-image')?.value.trim()
 
   if (!title) { showToast('Please enter a title.', 'warning'); return }
-  if (!url) { showToast('Please enter a URL.', 'warning'); return }
+  if (!rawUrl) { showToast('Please enter a URL.', 'warning'); return }
+  if (!url) { showToast("That doesn't look like a web address. Use something like https://example.com", 'warning'); return }
 
   try {
     const maxOrder = links.reduce((max, l) => Math.max(max, l.order_index || 0), 0)
@@ -2425,11 +2444,6 @@ function bindEvents() {
 }
 
 // ── Helpers ──
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}
 
 function truncateUrl(url) {
   try {

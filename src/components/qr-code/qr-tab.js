@@ -7,6 +7,7 @@ import { supabase } from '../../shared/supabase.js'
 import { getPublicUrl } from '../../shared/router.js'
 import { createAutoSaver, registerAutoSaver } from '../../shared/auto-save.js'
 import { showToast } from '../../shared/toast.js'
+import { escapeHtml } from '../../shared/security.js'
 
 const LOGO_URL = 'https://natzpfyxpuycsuuzbqrd.supabase.co/storage/v1/object/public/assets/AcademiQR_logo_blue.png'
 const CONTAINER_SIZE = 250
@@ -25,11 +26,6 @@ let currentQRLogo = null
 
 // ── Helpers ──
 
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}
 
 /** Draw a rounded rectangle path on ctx */
 function roundedRect(ctx, x, y, w, h, r) {

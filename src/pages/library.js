@@ -9,6 +9,7 @@ import { navigate } from '../shared/router.js'
 import { compressAndUpload, listUserImages, LINK_IMAGE_SIZE } from '../shared/image-utils.js'
 import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-toggle.js'
 import { showToast } from '../shared/toast.js'
+import { escapeHtml, sanitizeUrl } from '../shared/security.js'
 import { renderTagChips, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
 
 let user = null
@@ -633,7 +634,8 @@ function closeModal() {
 // ── Save Link (Create or Update) ──
 async function saveLink() {
   const title = document.getElementById('modal-link-title').value.trim()
-  const url = document.getElementById('modal-link-url').value.trim()
+  const rawUrl = document.getElementById('modal-link-url').value.trim()
+  const url = sanitizeUrl(rawUrl)
   const imageUrl = document.getElementById('modal-link-image').value.trim()
   const collectionId = document.getElementById('modal-link-collection').value
   const imgPosX = parseInt(document.getElementById('modal-img-pos-x')?.value) || 50
@@ -641,7 +643,8 @@ async function saveLink() {
   const imgScale = parseInt(document.getElementById('modal-img-scale')?.value) || 100
 
   if (!title) { showToast('Please enter a title.', 'warning'); return }
-  if (!url) { showToast('Please enter a URL.', 'warning'); return }
+  if (!rawUrl) { showToast('Please enter a URL.', 'warning'); return }
+  if (!url) { showToast("That doesn't look like a web address. Use something like https://example.com", 'warning'); return }
   if (!collectionId) { showToast('Please select a collection.', 'warning'); return }
 
   // Get tags from pending state
@@ -1097,11 +1100,6 @@ function openLibraryTagInput(btn, linkId) {
   container.querySelector('.tag-input')?.focus()
 }
 
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}
 
 function truncateUrl(url) {
   try {

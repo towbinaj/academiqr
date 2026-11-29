@@ -3,6 +3,7 @@
  * Tags are user-defined labels applied to collections and links.
  * All tags share one pool for autocomplete.
  */
+import { escapeHtml } from './security.js'
 
 const MAX_TAG_LENGTH = 30
 const MAX_TAGS_PER_ITEM = 10
@@ -243,11 +244,6 @@ export function createTagInput(container, allTags, currentTags, onAdd) {
   }
 }
 
-function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.textContent = str
-  return div.innerHTML
-}
 
 function escapeAttr(str) {
   return str.replace(/"/g, '&quot;').replace(/'/g, '&#39;')
