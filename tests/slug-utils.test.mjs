@@ -27,3 +27,9 @@ test('slugFromField leaves an untouched legacy slug alone', () => {
   assert.equal(slugFromField('', 'untitled-k6tq'), 'untitled-k6tq')
   assert.equal(slugFromField('!!!', 'untitled-k6tq'), 'untitled-k6tq')
 })
+
+test('uniqueSlug keeps words separated and adds a suffix', async () => {
+  const { uniqueSlug } = await import('../src/shared/slug-utils.js')
+  assert.match(uniqueSlug('My Talk 2026'), /^my-talk-2026-[a-z0-9]{4}$/)
+  assert.match(uniqueSlug('東京'), /^[0-9a-f]{8}$/)
+})

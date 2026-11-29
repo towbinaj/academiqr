@@ -1292,7 +1292,11 @@ function colorPresetsHtml(selectedColor) {
 }
 
 function renderAppearanceTab(container) {
-  const nt = normalizeTheme(collection.theme)
+  // Include a just-uploaded / picked background that hasn't finished saving yet, so its
+  // thumbnail and Remove button appear straight away (not only after a reload).
+  const nt = normalizeTheme(collection._pendingBgImage
+    ? { ...collection.theme, backgroundImage: collection._pendingBgImage, backgroundType: 'image' }
+    : collection.theme)
 
   const bgType = nt.backgroundType
   const bgColor = nt.backgroundColor
@@ -1367,7 +1371,7 @@ function renderAppearanceTab(container) {
                 <input type="file" id="bg-image-file" accept="image/*" style="display:none">
               </div>
               ${nt.backgroundImage && nt.backgroundType === 'image' ? `
-                <div class="bg-image-preview" style="background-image: url('${nt.backgroundImage}');"></div>
+                <div class="bg-image-preview" style="background-image: url('${escapeHtml(nt.backgroundImage)}');"></div>
                 <button type="button" class="btn-ghost btn-sm" id="bg-image-remove"><i class="fas fa-times"></i> Remove</button>
               ` : ''}
             </div>
@@ -1643,7 +1647,7 @@ function renderAppearanceTab(container) {
   // Remove background image
   document.getElementById('bg-image-remove')?.addEventListener('click', () => {
     collection._pendingBgImage = null
-    if (collection.theme) collection.theme.backgroundImage = ''
+    if (collection.theme) { collection.theme.backgroundImage = ''; collection.theme.backgroundType = 'solid' }
     // Switch to solid background type
     const solidRadio = document.querySelector('input[name="bg-type"][value="solid"]')
     if (solidRadio) solidRadio.checked = true
@@ -1736,13 +1740,22 @@ function renderPreview(themeOverride) {
     profile: profile || {},
   }
   if (previewReady) previewFrame.contentWindow.postMessage(previewPending, location.origin)
+  // Full-screen phone preview (mobile "eye" button), if open
+  if (mobilePreviewFrame?.isConnected && mobilePreviewReady) mobilePreviewFrame.contentWindow.postMessage(previewPending, location.origin)
 }
 
+let mobilePreviewFrame = null
+let mobilePreviewReady = false
+
 window.addEventListener('message', (e) => {
-  if (e.origin !== location.origin || !previewFrame || e.source !== previewFrame.contentWindow) return
-  if (e.data?.type === 'academiqr-preview-ready') {
+  if (e.origin !== location.origin || e.data?.type !== 'academiqr-preview-ready') return
+  if (previewFrame && e.source === previewFrame.contentWindow) {
     previewReady = true
     if (previewPending) previewFrame.contentWindow.postMessage(previewPending, location.origin)
+  } else if (mobilePreviewFrame && e.source === mobilePreviewFrame.contentWindow) {
+    mobilePreviewReady = true
+    if (!previewPending) renderPreview()
+    mobilePreviewFrame.contentWindow.postMessage(previewPending, location.origin)
   }
 })
 
@@ -2557,19 +2570,15 @@ function setupMobileUI() {
   fab.addEventListener('click', () => {
     const overlay = document.createElement('div')
     overlay.className = 'preview-overlay'
+    // The real public page, full screen at the phone's own width (it used to copy the desktop
+    // preview's HTML, which produced an iframe nobody sent the collection to — a blank screen)
     overlay.innerHTML = `
-      <button class="preview-overlay-close"><i class="fas fa-times"></i></button>
-      <div class="editor-preview-mockup" id="mobile-preview-mockup"></div>
+      <button class="preview-overlay-close" aria-label="Close preview"><i class="fas fa-times"></i></button>
+      <iframe class="preview-overlay-frame" src="/public.html?preview=1" title="Preview of your public page"></iframe>
     `
     document.body.appendChild(overlay)
-
-    // Render preview into overlay
-    const mockup = document.getElementById('mobile-preview-mockup')
-    const existing = document.getElementById('phone-preview')
-    if (existing && mockup) {
-      mockup.innerHTML = existing.innerHTML
-      mockup.style.cssText = existing.style.cssText
-    }
+    mobilePreviewFrame = overlay.querySelector('iframe')
+    mobilePreviewReady = false
 
     overlay.querySelector('.preview-overlay-close').addEventListener('click', () => overlay.remove())
     overlay.addEventListener('click', (e) => {

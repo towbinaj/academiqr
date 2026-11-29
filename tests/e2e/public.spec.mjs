@@ -15,7 +15,7 @@ test('short URL with spaces in the slug renders the collection', async ({ page, 
   await page.goto('/u/drtest/Interruption%20Management%20-%20RSNA%202025')
   await expect(page.locator('a.public-link-btn')).toHaveText([/First Paper/, /Slides/]) // inactive link hidden, order kept
   await expect(page).toHaveTitle(/Interruption Management/)
-  await expect(page.getByText('Missing Collection')).toHaveCount(0)
+  await expect(page.getByText(/Collection not found|Missing Collection/)).toHaveCount(0)
 })
 
 test('legacy QR-code URL (?user=&collection=) renders the collection', async ({ page, context }) => {
@@ -28,7 +28,7 @@ test('legacy QR-code URL (?user=&collection=) renders the collection', async ({ 
 test('unknown slug shows an error instead of a blank page', async ({ page, context }) => {
   await mockSupabase(context, { collections: [] })
   await page.goto('/u/drtest/does-not-exist')
-  await expect(page.getByText(/Missing Collection|Not Found/)).toBeVisible()
+  await expect(page.getByText('Collection not found')).toBeVisible()
 })
 
 test('malicious theme values and link URLs cannot inject script or markup', async ({ page, context }) => {

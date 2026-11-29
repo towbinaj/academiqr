@@ -67,7 +67,9 @@ export async function signUp(email, password) {
  */
 export async function resetPassword(email) {
   const { error } = await supabase.auth.resetPasswordForEmail(email, {
-    redirectTo: `${window.location.origin}/index.html#reset`
+    // No "#reset" here: Supabase appends "#access_token=…&type=recovery", and a second "#" made
+    // the token unreadable, so the reset link opened the plain login page.
+    redirectTo: `${window.location.origin}/index.html`
   })
   return { error }
 }

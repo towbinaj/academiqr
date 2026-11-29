@@ -7,6 +7,7 @@ import { getCurrentUser, onAuthStateChange, resetPassword, updatePassword } from
 import { navigate } from '../shared/router.js'
 import { isValidEmail, validatePassword, setPersistentLogin, getPersistentLogin, clearPersistentLogin } from '../shared/utils.js'
 import { showToast } from '../shared/toast.js'
+import { escapeHtml } from '../shared/security.js'
 import { isLockedOut, recordFailedAttempt, clearRateLimit, formatRemainingTime, checkServerRateLimit, recordServerAttempt } from '../shared/rate-limit.js'
 
 // ── State ──
@@ -22,7 +23,9 @@ async function init() {
   const loginEl = $('login')
 
   // Check for OAuth/reset callback tokens in URL hash
-  const hash = window.location.hash.substring(1)
+  // Older reset emails link to "#reset#access_token=…": use the part that carries the token
+  const rawHash = window.location.hash.substring(1)
+  const hash = rawHash.split('#').find(part => part.includes('access_token=')) || rawHash
   if (hash) {
     const hashParams = new URLSearchParams(hash)
     const accessToken = hashParams.get('access_token')
@@ -111,9 +114,8 @@ async function init() {
     if (emailInput) emailInput.value = savedEmail
   }
 
-  // Check lockout status
-  const lockout = isLockedOut()
-  if (lockout.locked) showLockoutMessage()
+  // Check lockout status (for the remembered email, if any)
+  if (savedEmail && isLockedOut(savedEmail).locked) showLockoutMessage(savedEmail)
 
   // Bind event listeners
   bindEvents()
@@ -216,9 +218,9 @@ async function handleEmailLogin(event) {
 
   // Rate limit check (sign-in only)
   if (!isSignUpMode) {
-    const lockout = isLockedOut()
+    const lockout = isLockedOut(email)
     if (lockout.locked) {
-      showLockoutMessage()
+      showLockoutMessage(email)
       return
     }
     const serverLimit = await checkServerRateLimit(email, 'login')
@@ -245,9 +247,9 @@ async function handleEmailLogin(event) {
       recordFailedAttempt(email)
       await recordServerAttempt(email, 'login', false)
     }
-    const lockout = isLockedOut()
+    const lockout = isLockedOut(email)
     if (lockout.locked) {
-      showLockoutMessage()
+      showLockoutMessage(email)
     } else {
       showToast('Invalid email or password. Please try again.', 'error')
     }
@@ -267,11 +269,17 @@ async function handleSignIn(email, password) {
   ])
 
   if (error) {
+    // Right password, unconfirmed email: say so (it used to read "Invalid email or password"
+    // and count toward the lockout)
+    if (error.code === 'email_not_confirmed' || /not confirmed/i.test(error.message || '')) {
+      showUnconfirmedEmailMessage(email)
+      return
+    }
     recordFailedAttempt(email)
     await recordServerAttempt(email, 'login', false)
-    const lockout = isLockedOut()
+    const lockout = isLockedOut(email)
     if (lockout.locked) {
-      showLockoutMessage()
+      showLockoutMessage(email)
     } else {
       showToast('Invalid email or password. Please try again.', 'error')
     }
@@ -333,8 +341,43 @@ async function handleSignUp(email, password) {
     setPersistentLogin(email, true)
   }
 
-  showToast('Account created! Check your email for confirmation if required.', 'success')
+  if (!data?.session) {
+    // Email confirmation required: stay here (going to the dashboard just bounced back to this
+    // page and the message was lost)
+    if (isSignUpMode) toggleAuthMode()
+    const messageEl2 = $('message')
+    if (messageEl2) {
+      messageEl2.innerHTML = `<div class="message message-success" role="status">
+        <strong>Check your email</strong><br>
+        We sent a confirmation link to ${escapeHtml(email)}. Click it, then sign in here.
+      </div>`
+    }
+    return
+  }
+
+  showToast('Account created!', 'success')
   setTimeout(() => navigate('dashboard'), 1000)
+}
+
+// ── Unconfirmed email: explain and offer to resend the confirmation link ──
+function showUnconfirmedEmailMessage(email) {
+  const messageEl = $('message')
+  if (!messageEl) return
+  messageEl.innerHTML = `<div class="message message-error" role="alert">
+    <strong>Please confirm your email</strong><br>
+    Click the link we emailed to ${escapeHtml(email)}, then sign in.
+    <br><button type="button" id="resend-confirm-btn" style="background:none; border:none; padding:0; margin-top:6px; color:inherit; font:inherit; text-decoration:underline; cursor:pointer;">Resend confirmation email</button>
+  </div>`
+  $('resend-confirm-btn')?.addEventListener('click', async (e) => {
+    e.target.disabled = true
+    const { error } = await supabase.auth.resend({ type: 'signup', email })
+    if (error) {
+      showToast("Couldn't resend: " + error.message, 'error')
+      e.target.disabled = false
+    } else {
+      showToast('Confirmation email sent.', 'success')
+    }
+  })
 }
 
 // ── Google OAuth ──
@@ -462,14 +505,14 @@ async function handlePasswordResetCallback() {
 }
 
 // ── Lockout Messages ──
-function showLockoutMessage() {
+function showLockoutMessage(email) {
   const messageEl = $('message')
   if (!messageEl) return
 
   if (lockoutIntervalId) clearInterval(lockoutIntervalId)
 
   function update() {
-    const lockout = isLockedOut()
+    const lockout = isLockedOut(email)
     if (lockout.locked) {
       const time = formatRemainingTime(lockout.remainingTime)
       messageEl.innerHTML = `<div class="message message-error">

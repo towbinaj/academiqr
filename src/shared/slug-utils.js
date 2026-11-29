@@ -50,3 +50,14 @@ export function slugFromField(fieldValue, currentSlug) {
   if (currentSlug && fieldValue === currentSlug) return currentSlug
   return slugify(fieldValue) || currentSlug
 }
+
+/**
+ * Slug for a NEW collection: slugify(title) plus a short random suffix so two collections with
+ * the same title don't collide. Titles with nothing usable ("東京", "🎉") get a random slug.
+ * @param {string} title
+ * @returns {string}
+ */
+export function uniqueSlug(title) {
+  const slug = slugify(title, 50)
+  return slug ? `${slug}-${Math.random().toString(36).substring(2, 6)}` : crypto.randomUUID().substring(0, 8)
+}

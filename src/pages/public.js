@@ -173,6 +173,7 @@ function showError(title, message) {
       <i class="fas fa-exclamation-circle"></i>
       <h2>${escapeHtml(title)}</h2>
       <p>${escapeHtml(message)}</p>
+      <p><a href="https://academiqr.com/">Go to AcademiQR</a></p>
     </div>
   `
 }
@@ -557,7 +558,7 @@ async function init() {
   const collectionId = await resolveFromUrl()
 
   if (!collectionId) {
-    showError('Missing Collection', 'No collection ID provided in the URL.')
+    showError('Collection not found', "This collection isn't available. It may have been renamed or removed — check the link or QR code with whoever shared it.")
     return
   }
 
@@ -566,7 +567,7 @@ async function init() {
     const collection = await loadCollection(collectionId)
 
     if (!collection) {
-      showError('Not Found', 'This collection does not exist or has been removed.')
+      showError('Collection not found', "This collection isn't available. It may have been renamed or removed — check the link or QR code with whoever shared it.")
       return
     }
 
@@ -597,6 +598,10 @@ async function init() {
     }
   } catch (error) {
     console.error('[Public] Failed to load:', error)
+    if (error?.code === 'PGRST116') { // no such collection (e.g. an old ?collection= link)
+      showError('Collection not found', "This collection isn't available. It may have been renamed or removed — check the link or QR code with whoever shared it.")
+      return
+    }
     showError('Something went wrong', 'Unable to load this collection. Please try again later.')
   }
 }
