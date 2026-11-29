@@ -555,15 +555,19 @@ async function handleReorderEnd() {
   collections = reordered
 
   try {
-    await Promise.all(collections.map((c, i) => {
+    // Supabase resolves with { error } instead of throwing, so check every result
+    const results = await Promise.all(collections.map((c, i) => {
       c.order_index = (i + 1) * 100
       return supabase
         .from('link_lists')
         .update({ order_index: c.order_index })
         .eq('id', c.id)
     }))
+    const failed = results.find(r => r.error)
+    if (failed) throw failed.error
   } catch (error) {
     console.error('Failed to save order:', error)
+    showToast("Couldn't save the new collection order — reload the page and try again.", 'error')
   }
 }
 

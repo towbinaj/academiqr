@@ -13,6 +13,7 @@ import { compressAndUpload, listUserImages, LINK_IMAGE_SIZE } from '../shared/im
 import { createAutoSaver, registerAutoSaver, flushAll } from '../shared/auto-save.js'
 import { sanitizeSlugInput, slugFromField } from '../shared/slug-utils.js'
 import { showToast } from '../shared/toast.js'
+import { intOr } from '../shared/utils.js'
 import { escapeHtml, sanitizeUrl } from '../shared/security.js'
 import { renderTagChips, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
 
@@ -194,10 +195,8 @@ async function init() {
       const safeUrl = sanitizeUrl(url)
       if (safeUrl) updates.url = safeUrl
       else if (!url) updates.url = ''
-      // Only include tags if they exist (column may not exist before migration)
-      if (tags && tags.length > 0) {
-        updates.tags = tags
-      }
+      // Always send the tag list when known, so removing the last tag is saved too
+      if (Array.isArray(tags)) updates.tags = tags
 
       if (isCustomizing && !hasSource) {
         updates.custom_overrides = {
@@ -244,9 +243,9 @@ async function init() {
         title: document.getElementById('link-title')?.value.trim(),
         url: urlEl.value.trim(),
         imageUrl: document.getElementById('link-image')?.value.trim(),
-        imgPosX: usingDefaults ? (link.image_position?.x ?? 50) : (parseInt(document.getElementById('link-img-pos-x')?.value) || 50),
-        imgPosY: usingDefaults ? (link.image_position?.y ?? 50) : (parseInt(document.getElementById('link-img-pos-y')?.value) || 50),
-        imgScale: usingDefaults ? (link.image_scale ?? 100) : (parseInt(document.getElementById('link-img-scale')?.value) || 100),
+        imgPosX: usingDefaults ? (link.image_position?.x ?? 50) : (intOr(document.getElementById('link-img-pos-x')?.value, 50)),
+        imgPosY: usingDefaults ? (link.image_position?.y ?? 50) : (intOr(document.getElementById('link-img-pos-y')?.value, 50)),
+        imgScale: usingDefaults ? (link.image_scale ?? 100) : (intOr(document.getElementById('link-img-scale')?.value, 100)),
         hasSource,
         isCustomizing: hasSource ? !link.use_library_defaults : hasCustomOverrides(link),
         usingDefaults,
@@ -760,8 +759,7 @@ function renderDetailsTab(container) {
   const tagsContainer = container.querySelector('.editor-tags-container')
   const tagInputContainer = document.getElementById('editor-tag-input-container')
   if (tagInputContainer) {
-    const currentTags = (collection.presentation_data || {}).tags || []
-    createTagInput(tagInputContainer, allUserTags, currentTags, async (tag) => {
+    createTagInput(tagInputContainer, () => allUserTags, () => (collection.presentation_data || {}).tags || [], async (tag) => {
       const pd = collection.presentation_data || {}
       pd.tags = normalizeTags([...(pd.tags || []), tag])
       collection.presentation_data = pd
@@ -865,8 +863,7 @@ function renderDetailsTab(container) {
     if (linkTagInputContainer) {
       const link = links.find(l => l.id === linkId)
       if (link) {
-        const currentLinkTags = link.tags || []
-        createTagInput(linkTagInputContainer, allUserTags, currentLinkTags, async (tag) => {
+        createTagInput(linkTagInputContainer, () => allUserTags, () => link.tags || [], async (tag) => {
           link.tags = normalizeTags([...(link.tags || []), tag])
           if (linkTagsDisplay) {
             linkTagsDisplay.innerHTML = renderTagChips(link.tags, { removable: true })
@@ -1181,9 +1178,9 @@ function updateLinkImagePreview() {
   const link = links.find(l => l.id === selectedLinkId)
   if (!link) return
 
-  const x = parseInt(document.getElementById('link-img-pos-x')?.value) || 50
-  const y = parseInt(document.getElementById('link-img-pos-y')?.value) || 50
-  const scale = parseInt(document.getElementById('link-img-scale')?.value) || 100
+  const x = intOr(document.getElementById('link-img-pos-x')?.value, 50)
+  const y = intOr(document.getElementById('link-img-pos-y')?.value, 50)
+  const scale = intOr(document.getElementById('link-img-scale')?.value, 100)
 
   // Update in memory — respect custom overrides mode
   if (hasCustomOverrides(link)) {
@@ -1760,9 +1757,9 @@ async function saveLink(linkId) {
   const isCustomizing = hasSource ? !link.use_library_defaults : hasCustom
   const usingDefaults = hasSource && link.use_library_defaults
 
-  const imgPosX = usingDefaults ? (link.image_position?.x ?? 50) : (parseInt(document.getElementById('link-img-pos-x')?.value) || 50)
-  const imgPosY = usingDefaults ? (link.image_position?.y ?? 50) : (parseInt(document.getElementById('link-img-pos-y')?.value) || 50)
-  const imgScale = usingDefaults ? (link.image_scale ?? 100) : (parseInt(document.getElementById('link-img-scale')?.value) || 100)
+  const imgPosX = usingDefaults ? (link.image_position?.x ?? 50) : (intOr(document.getElementById('link-img-pos-x')?.value, 50))
+  const imgPosY = usingDefaults ? (link.image_position?.y ?? 50) : (intOr(document.getElementById('link-img-pos-y')?.value, 50))
+  const imgScale = usingDefaults ? (link.image_scale ?? 100) : (intOr(document.getElementById('link-img-scale')?.value, 100))
 
   try {
     const updates = {
@@ -1820,9 +1817,9 @@ async function saveAsNewLibraryLink(linkId) {
   const url = sanitizeUrl(rawUrl)
   if (rawUrl && !url) { showToast("That doesn't look like a web address. Use something like https://example.com", 'warning'); return }
   const imageUrl = document.getElementById('link-image')?.value.trim()
-  const imgPosX = parseInt(document.getElementById('link-img-pos-x')?.value) || 50
-  const imgPosY = parseInt(document.getElementById('link-img-pos-y')?.value) || 50
-  const imgScale = parseInt(document.getElementById('link-img-scale')?.value) || 100
+  const imgPosX = intOr(document.getElementById('link-img-pos-x')?.value, 50)
+  const imgPosY = intOr(document.getElementById('link-img-pos-y')?.value, 50)
+  const imgScale = intOr(document.getElementById('link-img-scale')?.value, 100)
 
   if (!title) { showToast('Please enter a title.', 'warning'); return }
   if (!url) { showToast('Please enter a URL.', 'warning'); return }
@@ -1901,6 +1898,7 @@ async function toggleLinkActive(linkId) {
     renderPreview()
   } catch (error) {
     console.error('Failed to toggle link:', error)
+    showToast("Couldn't change the link's visibility: " + (error.message || 'please try again'), 'error')
   }
 }
 
@@ -2196,14 +2194,18 @@ function initDragAndDrop() {
       renderPreview()
 
       try {
-        await Promise.all(links.map(link =>
+        // Supabase resolves with { error } instead of throwing, so check every result
+        const results = await Promise.all(links.map(link =>
           supabase
             .from('link_items')
             .update({ order_index: link.order_index })
             .eq('id', link.id)
         ))
+        const failed = results.find(r => r.error)
+        if (failed) throw failed.error
       } catch (error) {
         console.error('Failed to save order:', error)
+        showToast("Couldn't save the new link order — reload the page and try again.", 'error')
       }
     })
   })
@@ -2225,9 +2227,9 @@ function getThemeFromForm() {
     backgroundColor: document.getElementById('theme-bg-color')?.value || '#ffffff',
     gradientText: document.getElementById('theme-gradient')?.value || '',
     backgroundImage: bgType === 'image' ? (collection._pendingBgImage || (collection.theme || {}).backgroundImage || '') : '',
-    backgroundImageX: parseInt(document.getElementById('bg-pos-x')?.value) || 50,
-    backgroundImageY: parseInt(document.getElementById('bg-pos-y')?.value) || 50,
-    backgroundImageScale: parseInt(document.getElementById('bg-pos-scale')?.value) || 100,
+    backgroundImageX: intOr(document.getElementById('bg-pos-x')?.value, 50),
+    backgroundImageY: intOr(document.getElementById('bg-pos-y')?.value, 50),
+    backgroundImageScale: intOr(document.getElementById('bg-pos-scale')?.value, 100),
     profileTextColor: textColor,
     presentationTextColor: textColor,
     textColor: textColor,             // v0.6.7 backward compat — must overwrite stale values
@@ -2308,6 +2310,8 @@ async function loadSavedThemes() {
           collection.theme = { ...collection.theme, ...theme.theme_data }
           renderPreview()
           renderAppearanceTab(document.getElementById('tab-content'))
+          themeSaver?.trigger() // the form now shows the applied theme; save it
+          showToast(`Applied "${theme.name || 'theme'}"`, 'success')
         }
       })
     })

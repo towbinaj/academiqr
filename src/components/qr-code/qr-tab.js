@@ -730,6 +730,7 @@ export function renderQRCodeTab(container, collection, user, options = {}) {
         .single()
       if (data?.theme_data) {
         applyQRTheme(container, publicUrl, data.theme_data)
+        triggerQRSave() // persist the applied look (it used to revert on reload)
       }
     }
   })

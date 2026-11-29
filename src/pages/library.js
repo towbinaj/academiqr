@@ -9,6 +9,7 @@ import { navigate } from '../shared/router.js'
 import { compressAndUpload, listUserImages, LINK_IMAGE_SIZE } from '../shared/image-utils.js'
 import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-toggle.js'
 import { showToast } from '../shared/toast.js'
+import { intOr } from '../shared/utils.js'
 import { escapeHtml, sanitizeUrl } from '../shared/security.js'
 import { renderTagChips, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
 
@@ -588,7 +589,7 @@ function openEditLinkModal(linkId) {
   if (tagsEl) tagsEl.innerHTML = renderTagChips(linkTags, { removable: true })
   if (tagInputEl) {
     tagInputEl.innerHTML = ''
-    createTagInput(tagInputEl, allUserTags, linkTags, (tag) => {
+    createTagInput(tagInputEl, () => allUserTags, () => link._pendingTags || [], (tag) => {
       link._pendingTags = normalizeTags([...link._pendingTags, tag])
       if (tagsEl) tagsEl.innerHTML = renderTagChips(link._pendingTags, { removable: true })
       bindModalTagRemove(link, tagsEl)
@@ -638,9 +639,9 @@ async function saveLink() {
   const url = sanitizeUrl(rawUrl)
   const imageUrl = document.getElementById('modal-link-image').value.trim()
   const collectionId = document.getElementById('modal-link-collection').value
-  const imgPosX = parseInt(document.getElementById('modal-img-pos-x')?.value) || 50
-  const imgPosY = parseInt(document.getElementById('modal-img-pos-y')?.value) || 50
-  const imgScale = parseInt(document.getElementById('modal-img-scale')?.value) || 100
+  const imgPosX = intOr(document.getElementById('modal-img-pos-x')?.value, 50)
+  const imgPosY = intOr(document.getElementById('modal-img-pos-y')?.value, 50)
+  const imgScale = intOr(document.getElementById('modal-img-scale')?.value, 100)
 
   if (!title) { showToast('Please enter a title.', 'warning'); return }
   if (!rawUrl) { showToast('Please enter a URL.', 'warning'); return }
@@ -662,7 +663,8 @@ async function saveLink() {
           image_position: { x: imgPosX, y: imgPosY },
           image_scale: imgScale,
           list_id: collectionId,
-          ...(tags.length > 0 ? { tags } : {}),
+          // send the list whenever the modal managed it, so removing every tag is saved too
+          ...(Array.isArray(editingLink?._pendingTags) ? { tags } : {}),
           updated_at: new Date().toISOString()
         })
         .eq('id', editingLinkId)
@@ -871,14 +873,18 @@ async function bulkDelete() {
       const link = allLinks.find(l => l.id === id)
       return link && userCollIds.has(link.link_lists?.id || link.list_id)
     })
-    await Promise.all(validIds.map(id => {
+    // Supabase resolves with { error } instead of throwing: only drop rows that really deleted
+    const results = await Promise.all(validIds.map(id => {
       const link = allLinks.find(l => l.id === id)
       const listId = link.link_lists?.id || link.list_id
       return supabase.from('link_items').delete().eq('id', id).eq('list_id', listId)
     }))
-    allLinks = allLinks.filter(l => !selectedLinkIds.has(l.id))
+    const deleted = new Set(validIds.filter((id, i) => !results[i].error))
+    allLinks = allLinks.filter(l => !deleted.has(l.id))
     selectedLinkIds.clear()
     renderLibrary()
+    const failed = results.find(r => r.error)
+    if (failed) throw new Error(`${results.filter(r => r.error).length} of ${results.length} links couldn't be deleted (${failed.error.message})`)
   } catch (error) {
     console.error('Bulk delete failed:', error)
     showToast('Failed to delete: ' + error.message, 'error')
@@ -896,11 +902,16 @@ async function bulkToggleActive() {
 
   try {
     const ids = Array.from(selectedLinkIds)
-    await Promise.all(ids.map(id =>
+    const results = await Promise.all(ids.map(id =>
       supabase.from('link_items').update({ is_active: newState }).eq('id', id)
     ))
-    selectedLinks.forEach(l => { l.is_active = newState })
+    ids.forEach((id, i) => {
+      const l = allLinks.find(x => x.id === id)
+      if (l && !results[i].error) l.is_active = newState
+    })
     renderLibrary()
+    const failed = results.find(r => r.error)
+    if (failed) throw new Error(`${results.filter(r => r.error).length} of ${results.length} links couldn't be updated (${failed.error.message})`)
   } catch (error) {
     console.error('Bulk toggle failed:', error)
     showToast('Failed to toggle: ' + error.message, 'error')
@@ -964,7 +975,8 @@ function bulkMove() {
           source_link_id: link.id,
           use_library_defaults: true,
         }))
-        await supabase.from('link_items').insert(newLinks)
+        const { error: insertError } = await supabase.from('link_items').insert(newLinks)
+        if (insertError) throw insertError
         closeAddToCollectionModal()
         selectedLinkIds.clear()
         await loadAllLinks()

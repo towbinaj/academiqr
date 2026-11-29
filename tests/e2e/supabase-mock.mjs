@@ -22,7 +22,7 @@ export const collection = (extra = {}) => ({
 
 /**
  * @param {import('@playwright/test').BrowserContext} context
- * @param {{ signedIn?: boolean, collections?: object[], links?: object[], profile?: object, authError?: boolean }} data
+ * @param {{ signedIn?: boolean, collections?: object[], links?: object[], profile?: object, themes?: object[], authError?: boolean }} data
  * @returns {{ writes: Array<{method: string, table: string, query: string, body: any}> }}
  */
 export async function mockSupabase(context, data = {}) {
@@ -70,6 +70,7 @@ export async function mockSupabase(context, data = {}) {
     let rows = []
     if (table === 'link_lists') rows = collections.filter(c => (!eq('id') || c.id === eq('id')) && (!eq('slug') || c.slug === eq('slug')))
     else if (table === 'link_items') rows = links.filter(l => !eq('list_id') || l.list_id === eq('list_id'))
+    else if (table === 'user_themes') rows = data.themes ?? []
     else if (table === 'profiles') rows = (!eq('username') || profile.username === eq('username')) ? [profile] : []
     if (single) return rows.length ? json(rows[0]) : json({ code: 'PGRST116', message: 'no rows' }, 406)
     return json(rows)

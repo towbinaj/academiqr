@@ -322,8 +322,8 @@ function renderPage(collection, links, profile) {
     } catch { /* defaults */ }
   }
   const scaleVal = clampNumber(photoPosition?.scale || 100, 10, 1000, 100) / 100
-  const panX = (clampNumber(photoPosition?.x || 50, 0, 100, 50) - 50) * -1
-  const panY = (clampNumber(photoPosition?.y || 50, 0, 100, 50) - 50) * -1
+  const panX = (clampNumber(photoPosition?.x, 0, 100, 50) - 50) * -1
+  const panY = (clampNumber(photoPosition?.y, 0, 100, 50) - 50) * -1
 
   // Social links
   const allSocials = [
