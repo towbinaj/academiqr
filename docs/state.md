@@ -1,6 +1,6 @@
 # AcademiQR v1.1 — Project State
 
-*Last updated: 2026-04-05*
+*Last updated: 2026-11-30*
 
 ## Current Version
 
@@ -57,6 +57,20 @@
 - Public page uses `100dvh` to account for mobile browser toolbars
 - Public page frame accounts for padding in viewport height calculation
 
+### 2026-11 review and hardening
+- **Security**: render-time validation of theme/link/social values on the public page; strict CSP there (no inline script); one quote-safe `escapeHtml`; link URLs normalized (http(s), `mailto:`, `tel:`).
+- **Server-side passkeys**: codes in owner-only `link_list_secrets`; links of protected collections only via `collection_links()` after the code is checked; public page remembers a correct code for the tab.
+- **RLS**: profiles restricted to owners / publishers; analytics inserts validated; link_items of passkey/private collections hidden from visitors.
+- **Saves**: auto-save snapshots at change time; applied themes, photo changes, zero-value sliders, last-tag removal, reorder/bulk failures all handled; username only set by an explicit, confirmed Save.
+- **Library**: loads every link (search/filter/stats cover all), "+N collections" / "synced copy" badges, deletes keep followers' current look, duplicates keep library connections and passkeys.
+- **Slugs**: name-first New Collection dialog; renamed slugs keep working (`previous_slugs` + redirects); duplicate slugs refused.
+- **QR**: print-quality PNG/JPEG (1000–4000 px) and true vector SVG; logos stored in Storage.
+- **Analytics**: all rows (no 1000 cap), local-day buckets, current link titles, middle-clicks counted.
+- **Accessibility**: axe-clean pages, accessible passkey form, keyboard-operable editor link list (Enter, arrows, Alt+arrows to reorder) and section headers.
+- **Performance**: page-shaped loading placeholder on public pages; Profile → "Optimize my images".
+- **Search engines**: og.php 404/noindex for unknown pages, 503 when Supabase is down, no links for protected collections; sitemap lists only public collections.
+- **Tooling**: Vite 8, CI on PRs (audit, unit + Playwright incl. axe, build, PHP lint), deploy builds from source, Dependabot.
+
 ### Pages
 - Login/Register (`/`)
 - Dashboard (`/src/pages/dashboard.html`)
@@ -68,7 +82,9 @@
 
 ## Known Issues
 
-1. ~~**Auto-save captures stale form values**~~ — Fixed 2026-11: savers snapshot form values at change time (`capture`), per-link saves are keyed (`keyOf`), saves are serialized, and pending saves flush when the tab is hidden.
+- Replaced / optimized images are not deleted from Storage (no cleanup job yet).
+- GoDaddy injects a traffic script into served HTML; the public page's CSP blocks it (harmless console errors). FTP deploys occasionally time out; re-run the job.
+- The SSL certificate is renewed manually in cPanel (current one valid to Mar 2027).
 
 ## Database Migrations Applied
 
@@ -79,12 +95,16 @@
 | `add_custom_overrides.sql` | Added `custom_overrides` JSONB to link_items |
 | `clean_stale_background_images.sql` | Cleanup: removed backgroundImage from theme when backgroundType != 'image' |
 | Social links columns | Added social_website, social_google_scholar, social_orcid, social_researchgate to profiles |
+| `add_link_tags.sql` | `tags` TEXT[] on link_items |
+| `restrict_public_profiles.sql` | Profiles readable by owner or when they publish a collection; `username_available()` (applied 2026-11-29) |
+| `restrict_analytics_inserts.sql` | Analytics inserts must match a real, visible collection and its owner (applied 2026-11-30) |
+| `server_side_passkeys.sql` | `link_list_secrets`, passkey trigger, `collection_links()`, link_items read policies, `link_belongs_to_list()` (run once the matching app update is live) |
 
 ## Infrastructure
 
 - **Hosting**: GoDaddy cPanel
 - **Backend**: Supabase (project: `natzpfyxpuycsuuzbqrd`)
-- **Repo**: `github.com/towbinaj/academiqr` (public, branch `v1.1`)
+- **Repo**: `github.com/towbinaj/academiqr` (default branch `main`)
 - **Deploy**: PR → CI → merge to main → GitHub Actions builds and FTPs to public_html/
 - **Domains**: `academiqr.com` (primary), `academiqr.net` (301 redirect)
 - **Backups**: Weekly automated pg_dump via launchd (local, 30-day rotation)
@@ -96,5 +116,9 @@
 - [ ] Bulk link import (CSV/Excel)
 - [ ] Analytics date range filtering and click-through rates
 - [ ] Undo/redo in editor
-- [ ] Accessibility audit (ARIA labels, screen reader support)
+- [ ] Storage cleanup for unreferenced images
+- [ ] QR-scan vs. shared-link attribution in analytics (`?src=qr`)
+- [ ] Presenter screen (full-screen QR for slides)
+- [ ] Scheduled open/close for collections
+- [ ] Move hosting off GoDaddy (Cloudflare Pages / Netlify) with an og.php replacement
 - [ ] Global tag management (bulk remove a tag across all items)

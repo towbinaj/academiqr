@@ -181,7 +181,7 @@ async function init() {
       if (pdWithOld) collection.presentation_data = { ...collection.presentation_data, previous_slugs: pdWithOld.previous_slugs }
       collection.visibility = visibility
       collection.slug = slug
-      if (updates.passkey_hash !== undefined) collection.passkey_hash = updates.passkey_hash
+      if (updates.passkey_hash !== undefined) collection._passkey = updates.passkey_hash
       renderSidebar()
       return true
     } catch (err) {
@@ -197,7 +197,7 @@ async function init() {
       let visibility = visibilityEl.value || 'public'
       // "Passkey" with no code would save a collection that is still open to everyone: keep the
       // current visibility until a code is entered.
-      const needsCode = visibility === 'passkey' && !newPasskey && !collection.passkey_hash
+      const needsCode = visibility === 'passkey' && !newPasskey && !collection._passkey
       const hint = document.getElementById('passkey-hint')
       if (hint) hint.style.display = needsCode ? 'block' : 'none'
       if (needsCode) visibility = collection.visibility === 'passkey' ? 'public' : (collection.visibility || 'public')
@@ -376,6 +376,12 @@ async function loadCollection(id) {
 
     if (error) throw error
     collection = data
+    // The passkey lives in link_list_secrets (owner-only) once migrations/server_side_passkeys.sql
+    // has run; before that it's still in passkey_hash
+    try {
+      const { data: secret } = await supabase.from('link_list_secrets').select('passkey').eq('list_id', id).maybeSingle()
+      collection._passkey = secret?.passkey || collection.passkey_hash || null
+    } catch { collection._passkey = collection.passkey_hash || null }
   } catch (error) {
     console.error('Failed to load collection:', error)
     collection = null
@@ -581,7 +587,7 @@ function renderDetailsTab(container) {
 
   // Visibility
   const visibility = collection.visibility || 'public'
-  const hasPasskey = !!collection.passkey_hash
+  const hasPasskey = !!collection._passkey
 
   // Presentation Information section (always shown)
   let html = `
@@ -670,7 +676,7 @@ function renderDetailsTab(container) {
         </div>
         <div class="form-group" id="passkey-group" style="display:${hasPasskey || visibility === 'passkey' ? 'block' : 'none'}">
           <label for="collection-passkey">Passkey</label>
-          <input type="text" id="collection-passkey" value="" placeholder="${hasPasskey ? '(unchanged — enter new to update)' : 'Enter passkey'}">
+          <input type="text" id="collection-passkey" value="${escapeHtml(collection._passkey || '')}" placeholder="Enter passkey" autocomplete="off">
           <p id="passkey-hint" class="field-hint" role="alert" style="display:${visibility === 'passkey' && !hasPasskey ? 'block' : 'none'}; color:#b45309;">
             Enter a passkey — until you do, the collection stays open to anyone with the link.
           </p>
@@ -1103,7 +1109,7 @@ async function saveCollectionSettings() {
     if (!confirmed) return
   }
 
-  if (visibility === 'passkey' && !newPasskey && !collection.passkey_hash) {
+  if (visibility === 'passkey' && !newPasskey && !collection._passkey) {
     showToast('Enter a passkey to protect this collection.', 'warning')
     return
   }
@@ -1130,7 +1136,7 @@ async function saveCollectionSettings() {
 
     collection.visibility = visibility
     collection.slug = slug
-    if (updates.passkey_hash !== undefined) collection.passkey_hash = updates.passkey_hash
+    if (updates.passkey_hash !== undefined) collection._passkey = updates.passkey_hash
 
     renderSidebar()
 

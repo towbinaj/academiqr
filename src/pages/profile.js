@@ -538,6 +538,37 @@ async function saveProfile() {
   }
 }
 
+// ── Optimize Images ──
+async function runImageOptimization() {
+  const btn = document.getElementById('optimize-images-btn')
+  const status = document.getElementById('optimize-images-status')
+  const original = btn.innerHTML
+  btn.disabled = true
+  btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Optimizing…'
+  try {
+    const { optimizeUserImages } = await import('../shared/image-optimize.js')
+    const r = await optimizeUserImages(user.id, (msg) => { if (status) status.textContent = msg })
+    const mb = (r.savedBytes / 1024 / 1024).toFixed(1)
+    const msg = r.optimized
+      ? `Optimized ${r.optimized} of ${r.checked} image${r.checked === 1 ? '' : 's'} — ${mb} MB smaller.`
+      : `All ${r.checked} image${r.checked === 1 ? ' is' : 's are'} already a good size.`
+    if (status) status.textContent = msg + (r.failed ? ` (${r.failed} couldn't be checked.)` : '')
+    showToast(msg, 'success')
+    // show the new profile photo URL
+    if (r.optimized) {
+      const { data } = await supabase.from('profiles').select('profile_photo').eq('id', user.id).maybeSingle()
+      if (data?.profile_photo && data.profile_photo !== photoState.src) { photoState.src = data.profile_photo; updatePhotoPreview() }
+    }
+  } catch (err) {
+    console.error('[Profile] Image optimization failed:', err)
+    if (status) status.textContent = ''
+    showToast('Image optimization failed: ' + (err.message || 'please try again'), 'error')
+  } finally {
+    btn.disabled = false
+    btn.innerHTML = original
+  }
+}
+
 // ── Delete Account ──
 // ── GDPR Data Export ──
 async function fetchAllUserData() {
@@ -862,6 +893,9 @@ function bindEvents() {
   document.getElementById('export-json-btn')?.addEventListener('click', exportAsJson)
   document.getElementById('export-excel-btn')?.addEventListener('click', exportAsExcel)
   document.getElementById('export-csv-btn')?.addEventListener('click', exportAsCsv)
+
+  // Optimize images
+  document.getElementById('optimize-images-btn')?.addEventListener('click', runImageOptimization)
 
   // Delete account
   document.getElementById('delete-account-btn')?.addEventListener('click', deleteAccount)

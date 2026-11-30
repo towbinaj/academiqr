@@ -22,7 +22,7 @@ export const collection = (extra = {}) => ({
 
 /**
  * @param {import('@playwright/test').BrowserContext} context
- * @param {{ signedIn?: boolean, collections?: object[], links?: object[], profile?: object, themes?: object[], pageViews?: object[], linkClicks?: object[], tokenError?: object }} data
+ * @param {{ signedIn?: boolean, collections?: object[], links?: object[], profile?: object, themes?: object[], pageViews?: object[], linkClicks?: object[], tokenError?: object, passkeys?: Record<string,string>, noLinksRpc?: boolean }} data
  * @returns {{ writes: Array<{method: string, table: string, query: string, body: any}> }}
  */
 export async function mockSupabase(context, data = {}) {
@@ -51,6 +51,23 @@ export async function mockSupabase(context, data = {}) {
       const key = url.pathname.replace('/storage/v1/object/', '')
       writes.push({ method: 'UPLOAD', table: 'storage', query: key, body: null })
       return json({ Key: key, Id: 'mock-upload' })
+    }
+    if (url.pathname === '/rest/v1/rpc/collection_links') {
+      // Server-side passkey check (migrations/server_side_passkeys.sql); data.noLinksRpc simulates
+      // the database before that migration. A collection's passkey = data.passkeys[id] ?? passkey_hash.
+      if (data.noLinksRpc) return json({ code: 'PGRST202', message: 'Could not find the function' }, 404)
+      const { p_list_id, p_code } = JSON.parse(req.postData() || '{}')
+      const coll = collections.find(c => c.id === p_list_id)
+      if (!coll || coll.visibility === 'private') return json({ code: 'P0002', message: 'not_found' }, 400)
+      const secret = data.passkeys?.[p_list_id] ?? coll.passkey_hash
+      if (secret && (p_code ?? '').trim() !== String(secret).trim()) return json({ code: '28P01', message: 'passkey_invalid' }, 403)
+      const out = links.filter(l => l.list_id === p_list_id && l.is_active !== false)
+        .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
+        .map(l => {
+          const src = l.use_library_defaults && links.find(x => x.id === l.source_link_id)
+          return src ? { ...l, _resolved_title: src.title, _resolved_image_url: src.image_url, _resolved_image_position: src.image_position, _resolved_image_scale: src.image_scale } : l
+        })
+      return json(out)
     }
     if (url.pathname === '/rest/v1/rpc/username_available') {
       const { name } = JSON.parse(req.postData() || '{}')
@@ -90,6 +107,7 @@ export async function mockSupabase(context, data = {}) {
       rows = links.filter(l => ['list_id', 'id', 'source_link_id'].every(c => match(l, c)))
     }
     else if (table === 'user_themes') rows = data.themes ?? []
+    else if (table === 'link_list_secrets') rows = Object.entries(data.passkeys ?? {}).filter(([id]) => !eq('list_id') || id === eq('list_id')).map(([list_id, passkey]) => ({ list_id, passkey }))
     else if (table === 'page_views') rows = data.pageViews ?? []
     else if (table === 'link_clicks') rows = data.linkClicks ?? []
     else if (table === 'profiles') rows = (!eq('username') || profile.username === eq('username')) ? [profile] : []

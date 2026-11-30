@@ -337,7 +337,7 @@ function renderCollections() {
 
     // Visibility badge
     let visIcon, visLabel
-    if (collection.passkey_hash) {
+    if (collection.visibility === 'passkey' || collection.passkey_hash) {
       visIcon = 'fa-key'
       visLabel = 'Passkey'
     } else if (collection.visibility === 'private') {
@@ -673,6 +673,12 @@ async function duplicateCollection(id) {
   if (!confirm(`Duplicate "${original.presentation_data?.title || 'Untitled'}"?`)) return
 
   try {
+    // The passkey is in link_list_secrets (owner-only) after the server-side passkey migration
+    let passkey = original.passkey_hash || null
+    if (!passkey && original.visibility === 'passkey') {
+      const { data: secret } = await supabase.from('link_list_secrets').select('passkey').eq('list_id', id).maybeSingle()
+      passkey = secret?.passkey || null
+    }
     const newSlug = generateSlug((original.presentation_data?.title || 'untitled') + ' copy')
     const maxOrder = collections.reduce((max, c) => Math.max(max, c.order_index || 0), 0)
     const { data, error } = await supabase
@@ -687,7 +693,8 @@ async function duplicateCollection(id) {
         layout: original.layout,
         visibility: original.visibility,
         // Without this the copy of a passkey-protected collection was public
-        passkey_hash: original.passkey_hash ?? null,
+        // (a database trigger moves it into link_list_secrets)
+        passkey_hash: passkey,
         qr_code_data: original.qr_code_data ?? null,
         presentation_data: {
           ...original.presentation_data,

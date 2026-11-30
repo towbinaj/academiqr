@@ -190,7 +190,20 @@ async function loadCollection(collectionId) {
   return data
 }
 
-async function loadLinks(collectionId) {
+// Links come from collection_links(), which checks a passkey on the server (visitors can't read a
+// protected collection's links directly) and resolves library titles/images. Until that database
+// function exists (migrations/server_side_passkeys.sql), fall back to reading link_items.
+class PasskeyRequired extends Error {}
+
+async function loadLinks(collectionId, code = null) {
+  const { data: rpcLinks, error: rpcError } = await supabase.rpc('collection_links', { p_list_id: collectionId, p_code: code })
+  if (!rpcError) return Array.isArray(rpcLinks) ? rpcLinks.filter(l => l.is_active !== false) : []
+  if (rpcError.code === '28P01' || /passkey_invalid/.test(rpcError.message || '')) throw new PasskeyRequired()
+  if (rpcError.code !== 'PGRST202' && rpcError.code !== '42883') throw rpcError // anything but "no such function"
+  return loadLinksDirect(collectionId)
+}
+
+async function loadLinksDirect(collectionId) {
   const { data, error } = await supabase
     .from('link_items')
     .select('id, url, title, image_url, image_position, image_scale, order_index, is_active, source_link_id, use_library_defaults, custom_overrides')
@@ -490,7 +503,7 @@ function renderPage(collection, links, profile) {
 }
 
 // ── Passkey Gate ──
-function showPasskeyPrompt(collection, onSuccess) {
+function showPasskeyPrompt(checkCode) {
   // A real form with a visible label, so screen readers announce what the field is, and an
   // alert region (present from the start) so a wrong passkey is announced, not only shown.
   root.innerHTML = `
@@ -509,14 +522,22 @@ function showPasskeyPrompt(collection, onSuccess) {
   const error = document.getElementById('passkey-error')
   input?.focus()
 
-  document.getElementById('passkey-form')?.addEventListener('submit', (e) => {
+  const button = document.getElementById('passkey-submit')
+  document.getElementById('passkey-form')?.addEventListener('submit', async (e) => {
     e.preventDefault()
-    // Simple comparison — passkey is a shared presentation access code, not a password.
-    // Surrounding spaces (easy to type on a phone) are ignored.
+    // Surrounding spaces (easy to type on a phone) are ignored
     const val = (input?.value || '').trim()
-    if (val && val === String(collection.passkey_hash).trim()) {
-      onSuccess()
-      return
+    if (val) {
+      button.disabled = true
+      let ok = false
+      try { ok = await checkCode(val) } catch (err) {
+        console.error('[Public] Passkey check failed:', err)
+        error.textContent = 'Couldn’t check the passkey right now. Please try again.'
+        button.disabled = false
+        return
+      }
+      button.disabled = false
+      if (ok) return
     }
     error.textContent = val ? 'That passkey isn’t right. Check it and try again.' : 'Enter the passkey to continue.'
     input.setAttribute('aria-invalid', 'true')
@@ -603,24 +624,41 @@ async function init() {
       return
     }
 
-    // Load links and profile in parallel
-    const [links, profile] = await Promise.all([
-      loadLinks(collectionId),
+    // A code entered earlier in this tab (so a reload doesn't ask again)
+    const savedCode = (() => { try { return sessionStorage.getItem(`academiqr-pk-${collectionId}`) } catch { return null } })()
+
+    // Load links and profile in parallel; the server decides whether a passkey is needed
+    const [linksResult, profile] = await Promise.all([
+      loadLinks(collectionId, savedCode).catch(err => (err instanceof PasskeyRequired ? null : Promise.reject(err))),
       loadProfile(collection.owner_id)
     ])
 
     // Set page title and Open Graph meta tags
     setMetaTags(collection, profile)
 
-    // Check passkey
-    if (collection.passkey_hash) {
-      showPasskeyPrompt(collection, () => {
-        renderPage(collection, links, profile)
-        trackPageView(collection)
+    const show = (links) => { renderPage(collection, links, profile); trackPageView(collection) }
+    if (linksResult === null) {
+      // Protected: links are only sent once the server accepts the code
+      showPasskeyPrompt(async (code) => {
+        try {
+          const links = await loadLinks(collectionId, code)
+          try { sessionStorage.setItem(`academiqr-pk-${collectionId}`, code) } catch { /* private mode */ }
+          show(links)
+          return true
+        } catch (err) {
+          if (err instanceof PasskeyRequired) return false
+          throw err
+        }
+      })
+    } else if (collection.passkey_hash && !savedCode) {
+      // Before the database update: the old in-browser check
+      showPasskeyPrompt(async (code) => {
+        if (code !== String(collection.passkey_hash).trim()) return false
+        show(linksResult)
+        return true
       })
     } else {
-      renderPage(collection, links, profile)
-      trackPageView(collection)
+      show(linksResult)
     }
   } catch (error) {
     console.error('[Public] Failed to load:', error)

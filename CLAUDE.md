@@ -30,7 +30,7 @@ npm run check     # Unit tests + build + browser tests (run before pushing)
 - Tags are normalized (lowercase, trimmed) via `tag-utils.js`
 - Slugs go through `slug-utils.js` (`slugify`; `slugFromField` leaves untouched legacy slugs alone). Renamed slugs are kept in `presentation_data.previous_slugs` (`withPreviousSlug`) and public.js / og.php redirect old short URLs to the current one
 - Toast notifications via `toast.js` — never use alert()
-- Input sanitization via `security.js` — always sanitize user input before DOM insertion
+- Input sanitization via `security.js` — `escapeHtml` for all innerHTML; on the public page validate theme/link values at render time (`sanitizeCSS*`, `sanitizeLinkHref`) — the API lets users store anything
 - Client-side rate limiting via `rate-limit.js` for auth attempts
 
 ## URL Patterns
@@ -39,10 +39,12 @@ npm run check     # Unit tests + build + browser tests (run before pushing)
 - Login: `/` (index.html)
 
 ## Database Tables
-- `profiles` — user settings, theme, social links
-- `link_lists` — collections with title, slug, theme JSONB, passkey
+- `profiles` — user settings, social links (readable by owner, or by anyone if they publish a collection)
+- `link_lists` — collections: slug, visibility (public/passkey/private), theme + presentation_data JSONB (`passkey_hash` stays empty: a trigger moves codes to `link_list_secrets`)
+- `link_list_secrets` — passkeys, owner-only; the public page gets protected links via the `collection_links(list, code)` RPC
 - `link_items` — links with library defaults + per-collection overrides
-- `analytics` — page views and link clicks
+- `page_views` / `link_clicks` — analytics (inserts validated by RLS, owner-only reads)
+- RLS/RPC changes live in `migrations/` and are run by hand in the Supabase SQL editor; keep the app working both before and after a migration
 
 ## Watch Out For
 - Don't commit dist/ — it's build output. Edit `public/.htaccess` (copied into dist/ by the build); it has security headers and URL rewrite rules

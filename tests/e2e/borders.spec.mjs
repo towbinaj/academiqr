@@ -16,7 +16,7 @@ for (const [name, theme, padding] of cases) {
     await page.setViewportSize({ width: 390, height: 720 })
     await mockSupabase(context, { collections: [collection({ theme: { borderEnabled: true, ...theme } })] })
     await page.goto(`/public.html?collection=${CID}`)
-    const frame = page.locator('.public-frame')
+    const frame = page.locator('.public-wrapper:not(.skeleton) .public-frame')
     await expect(frame).toBeVisible()
     const s = await frame.evaluate(e => { const c = getComputedStyle(e); return { padding: c.padding, bg: c.backgroundColor, img: c.backgroundImage, shadow: c.boxShadow } })
     expect(s.padding).toBe(padding)
@@ -30,7 +30,7 @@ test('editor Border Width options switch the preview between 3px, 8px and 12px',
   await mockSupabase(context, { signedIn: true, collections: [collection({ theme: { borderEnabled: true, borderType: 'solid', borderColor: '#be185d', borderStyle: 'fill' } })] })
   await page.goto(`/src/pages/editor.html?id=${CID}`)
   await page.locator('.tab[data-tab="appearance"]').click()
-  const frame = page.frameLocator('.phone-frame').locator('.public-frame')
+  const frame = page.frameLocator('.phone-frame').locator('.public-wrapper:not(.skeleton) .public-frame')
   for (const [value, padding] of [['thin', '3px'], ['thick', '12px'], ['fill', '8px']]) {
     await page.locator(`input[name="border-style"][value="${value}"]`).check({ force: true })
     await expect.poll(() => frame.evaluate(e => getComputedStyle(e).padding)).toBe(padding)
@@ -55,7 +55,7 @@ for (const [scheme, bg] of [['light', 'rgb(241, 245, 249)'], ['dark', 'rgb(53, 5
     await page.setViewportSize({ width: 390, height: 720 })
     await mockSupabase(context, { collections: [collection({ theme: { borderEnabled: true, borderType: 'solid', borderColor: '#be185d', borderStyle: 'fill' } })] })
     await page.goto(`/public.html?collection=${CID}`)
-    await expect(page.locator('.public-frame')).toBeVisible()
+    await expect(page.locator('.public-wrapper:not(.skeleton) .public-frame')).toBeVisible()
     expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(bg)
     // a pixel in the top-left corner, outside the frame's 24px rounding
     const shot = await page.screenshot({ clip: { x: 0, y: 0, width: 2, height: 2 } })
