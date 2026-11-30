@@ -2184,3 +2184,10 @@ select:focus {
 
 /* Link drag-over dark mode */
 [data-theme="dark"] .link-item.drag-over { border-top-color: #3B82F6; }
+
+/* Keyboard focus for the link list and section headers (now focusable) */
+.link-item:focus-visible,
+.section-header:focus-visible {
+  outline: 2px solid var(--color-primary, #1A2F5B);
+  outline-offset: 2px;
+}
