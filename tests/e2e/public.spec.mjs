@@ -58,7 +58,7 @@ test('malicious theme values and link URLs cannot inject script or markup', asyn
   await expect(page.locator('.public-social-icon')).toHaveCount(1)
   await expect(page.locator('.public-social-icon')).toHaveAttribute('href', 'mailto:me@uni.edu')
   // invalid colours fall back to defaults instead of breaking the page
-  await expect(page.locator('.public-frame')).toHaveCSS('background-color', 'rgb(26, 47, 91)')
+  await expect(page.locator('.public-wrapper:not(.skeleton) .public-frame')).toHaveCSS('background-color', 'rgb(26, 47, 91)')
 })
 
 test('a link image that fails to load falls back to the link icon (no inline handlers)', async ({ page, context }) => {

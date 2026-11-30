@@ -445,3 +445,19 @@ body {
   .passkey-modal p { color: #cbd5e1; }
   .passkey-modal .passkey-error { color: #fca5a5; }
 }
+
+/* ── Loading placeholder (same layout as the page; replaced on render) ── */
+.skeleton .public-frame { background: #e2e8f0; }
+.skeleton-lines { display: flex; flex-direction: column; gap: 10px; }
+.skeleton-block {
+  background: linear-gradient(90deg, #e5e7eb 25%, #f1f5f9 50%, #e5e7eb 75%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+  border-radius: 6px;
+}
+.skeleton-button { height: 72px; border-radius: 12px; margin-bottom: 12px; }
+@keyframes skeleton-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .skeleton-block { animation: none; } }
+@media (prefers-color-scheme: dark) {
+  .skeleton .public-frame { background: #475569; }
+}

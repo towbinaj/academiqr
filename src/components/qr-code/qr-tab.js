@@ -8,6 +8,7 @@ import { getPublicUrl } from '../../shared/router.js'
 import { createAutoSaver, registerAutoSaver } from '../../shared/auto-save.js'
 import { showToast } from '../../shared/toast.js'
 import { escapeHtml } from '../../shared/security.js'
+import { compressAndUpload } from '../../shared/image-utils.js'
 
 const LOGO_URL = 'https://natzpfyxpuycsuuzbqrd.supabase.co/storage/v1/object/public/assets/AcademiQR_logo_blue.png'
 const CONTAINER_SIZE = 250
@@ -419,23 +420,46 @@ function applyQRTheme(container, publicUrl, themeData) {
 
 // ── Logo Handling ──
 
-function handleLogoUpload(container, publicUrl, e) {
+// Logos are uploaded to storage and saved as a URL. They used to be saved as base64 inside
+// link_lists.qr_code_data (up to ~6.7 MB), which every load of the collection then carried.
+const QR_LOGO_SIZE = { maxWidth: 512, maxHeight: 512, quality: 0.9 }
+
+async function handleLogoUpload(container, publicUrl, e, userId) {
   const file = e.target.files?.[0]
-  if (!file) return
+  if (!file) return false
 
   if (file.size > 5 * 1024 * 1024) {
     showToast('Logo must be under 5 MB', 'warning')
     e.target.value = ''
-    return
+    return false
   }
+  try {
+    currentQRLogo = await compressAndUpload(file, 'qr-logos', userId, QR_LOGO_SIZE)
+  } catch (err) {
+    console.error('[QR] Logo upload failed:', err)
+    showToast('Logo upload failed: ' + (err.message || 'please try again'), 'error')
+    return false
+  }
+  updateLogoPreview(container)
+  generateQR(container, publicUrl)
+  return true
+}
 
-  const reader = new FileReader()
-  reader.onload = (ev) => {
-    currentQRLogo = ev.target.result
-    updateLogoPreview(container)
-    generateQR(container, publicUrl)
+/** One-time move of an old base64 logo into storage (smaller collection records) */
+async function migrateInlineLogo(userId) {
+  if (!currentQRLogo?.startsWith('data:image/')) return false
+  try {
+    // decode by hand: the editor's CSP doesn't allow fetch() of data: URLs
+    const [meta, b64] = currentQRLogo.split(',')
+    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0))
+    const blob = new Blob([bytes], { type: meta.match(/data:([^;]+)/)?.[1] || 'image/png' })
+    const url = await compressAndUpload(blob, 'qr-logos', userId, QR_LOGO_SIZE)
+    currentQRLogo = url
+    return true
+  } catch (err) {
+    console.warn('[QR] Could not move the logo to storage:', err)
+    return false
   }
-  reader.readAsDataURL(file)
 }
 
 function removeLogo(container, publicUrl) {
@@ -715,7 +739,9 @@ export function renderQRCodeTab(container, collection, user, options = {}) {
   container.querySelector('#qr-logo-upload-btn')?.addEventListener('click', () => {
     container.querySelector('#qr-logo-upload')?.click()
   })
-  container.querySelector('#qr-logo-upload')?.addEventListener('change', (e) => { handleLogoUpload(container, publicUrl, e); triggerQRSave() })
+  container.querySelector('#qr-logo-upload')?.addEventListener('change', async (e) => {
+    if (await handleLogoUpload(container, publicUrl, e, user.id)) triggerQRSave()
+  })
   container.querySelector('#qr-logo-default-btn')?.addEventListener('click', () => { useDefaultLogo(container, publicUrl); triggerQRSave() })
   container.querySelector('#qr-logo-remove')?.addEventListener('click', () => { removeLogo(container, publicUrl); triggerQRSave() })
 
@@ -765,6 +791,9 @@ export function renderQRCodeTab(container, collection, user, options = {}) {
 
   // Auto-generate on tab open
   generateQR(container, publicUrl)
+
+  // Old collections stored the logo inline as base64: move it to storage once and save the URL
+  migrateInlineLogo(user.id).then(moved => { if (moved) { updateLogoPreview(container); triggerQRSave() } })
 
   // Load saved themes in background
   loadSavedQRThemes(container, user.id)
