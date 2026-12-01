@@ -220,8 +220,10 @@ Fully automated — no manual cPanel steps needed. See `DEPLOYMENT_GUIDE.md` for
 - **CSP** (meta tag per page): scripts from self only on the public page (no inline script or handlers; image fallbacks use listeners); the signed-in pages still allow inline script. Images from any https source; connections to self + Supabase. `X-Frame-Options: SAMEORIGIN` and HSTS in `.htaccess`.
 - **Rendering**: one quote-safe `escapeHtml` (security.js) for all innerHTML; theme/link/social values validated at render time on the public page (see Public Page Data Flow).
 - **RLS** (see `migrations/`): profiles readable by the owner, or by anyone when they own a non-private collection (`restrict_public_profiles.sql`); link_items readable by the owner, or by anyone for public collections; passkeys owner-only (`server_side_passkeys.sql`); analytics inserts validated, reads owner-only (`restrict_analytics_inserts.sql`). `username_available()`, `collection_links()` and `link_belongs_to_list()` are SECURITY DEFINER helpers that return only what they must.
-- **Passkeys** are shared presentation access codes, not passwords: stored in plain text (owner-readable), checked on the server.
-- **Auth**: Supabase JS client (localStorage). Client-side lockout per email (5 failures → 15 min) plus the server-side rate-limit function. Unconfirmed emails get a "confirm your email / resend" message instead of "invalid password".
+- **Passkeys** are shared presentation access codes, not passwords: stored in plain text (owner-readable), checked on the server; 10 wrong codes per visitor per collection in 10 minutes → locked for a while (`passkey_failures`). The passkey trigger only acts for the collection's owner (`security_fixes.sql`).
+- **Usernames** can't change once set and must match `^[a-z0-9-]{3,30}$` (database trigger + constraint). **Storage** bucket `link-images` accepts images only, ≤ 5 MB.
+- **Deploy** uses FTPS with the deploy action pinned to a commit; workflows have read-only `permissions`.
+- **Auth**: Supabase JS client with the **PKCE** flow (sign-in links only work in the browser that started them; `#access_token` links are ignored). The session is kept in localStorage with "Remember me", otherwise in sessionStorage (`supabase.js` storage adapter); sign-out clears local data even offline. Client-side lockout per email (5 failures → 15 min) plus the server-side rate-limit function. Unconfirmed emails get a "confirm your email / resend" message instead of "invalid password".
 
 ## Testing
 

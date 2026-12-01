@@ -22,7 +22,7 @@ export const collection = (extra = {}) => ({
 
 /**
  * @param {import('@playwright/test').BrowserContext} context
- * @param {{ signedIn?: boolean, collections?: object[], links?: object[], profile?: object, themes?: object[], pageViews?: object[], linkClicks?: object[], tokenError?: object, passkeys?: Record<string,string>, noLinksRpc?: boolean }} data
+ * @param {{ signedIn?: boolean, collections?: object[], links?: object[], profile?: object, themes?: object[], pageViews?: object[], linkClicks?: object[], tokenError?: object, passkeys?: Record<string,string>, noLinksRpc?: boolean, passkeyLocked?: boolean, tokenSession?: boolean }} data
  * @returns {{ writes: Array<{method: string, table: string, query: string, body: any}> }}
  */
 export async function mockSupabase(context, data = {}) {
@@ -40,7 +40,11 @@ export async function mockSupabase(context, data = {}) {
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', headers: cors, body: JSON.stringify(body) })
     if (method === 'OPTIONS') return route.fulfill({ status: 200, headers: cors })
 
-    if (url.pathname === '/auth/v1/user') return data.signedIn ? json(user) : json({ message: 'no session' }, 401)
+    if (url.pathname === '/auth/v1/user') return (data.signedIn || data.tokenSession) ? json(user) : json({ message: 'no session' }, 401)
+    if (url.pathname === '/auth/v1/token' && data.tokenSession) {
+      const now = Math.floor(Date.now() / 1000)
+      return json({ access_token: 'x.' + Buffer.from(JSON.stringify({ sub: user.id, exp: now + 3600 })).toString('base64') + '.y', token_type: 'bearer', expires_in: 3600, expires_at: now + 3600, refresh_token: 'r', user })
+    }
     if (url.pathname === '/auth/v1/token') return json(data.tokenError ?? { error: 'invalid_grant', error_description: 'Invalid login credentials', code: 'invalid_credentials' }, 400)
     if (url.pathname.startsWith('/auth/')) return json({})
     if (url.pathname.startsWith('/storage/v1/object/public/') && method === 'GET') {
@@ -60,7 +64,8 @@ export async function mockSupabase(context, data = {}) {
       const coll = collections.find(c => c.id === p_list_id)
       if (!coll || coll.visibility === 'private') return json({ code: 'P0002', message: 'not_found' }, 400)
       const secret = data.passkeys?.[p_list_id] ?? coll.passkey_hash
-      if (secret && (p_code ?? '').trim() !== String(secret).trim()) return json({ code: '28P01', message: 'passkey_invalid' }, 403)
+      if (secret && data.passkeyLocked) return json({ error: 'passkey_locked' })
+      if (secret && (p_code ?? '').trim() !== String(secret).trim()) return json({ error: 'passkey_invalid' }) // as migrations/security_fixes.sql
       const out = links.filter(l => l.list_id === p_list_id && l.is_active !== false)
         .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
         .map(l => {
