@@ -19,7 +19,10 @@ const TARGETS = {
  * @returns {Promise<{ checked: number, optimized: number, savedBytes: number, failed: number }>}
  */
 export async function optimizeUserImages(userId, onProgress = () => {}) {
-  const own = (url) => typeof url === 'string' && url.includes(`/link-images/${userId}/`)
+  // The owner's uploads, plus images embedded in the database as data: URLs (older uploads were
+  // saved that way — they make every page load heavier; they're moved into Storage)
+  const isEmbedded = (url) => typeof url === 'string' && url.startsWith('data:image/')
+  const own = (url) => (typeof url === 'string' && url.includes(`/link-images/${userId}/`)) || isEmbedded(url)
 
   // 1. Every place an image URL is stored
   const [{ data: profile }, collections, links] = await Promise.all([
@@ -45,13 +48,14 @@ export async function optimizeUserImages(userId, onProgress = () => {}) {
     i++
     onProgress(`Checking image ${i} of ${wanted.size}…`)
     try {
-      const blob = await (await fetch(url)).blob()
+      const embedded = isEmbedded(url)
+      const blob = embedded ? dataUrlToBlob(url) : await (await fetch(url)).blob()
       const target = TARGETS[category]
       const { width, height } = await imageSize(blob)
       const oversized = Math.max(width / target.maxWidth, height / target.maxHeight) > 1.15
-      if (!oversized && blob.size < 300 * 1024) continue
+      if (!embedded && !oversized && blob.size < 300 * 1024) continue
       const out = await compressImage(blob, target)
-      if (out.blob.size > blob.size * 0.9) continue // not worth it
+      if (!embedded && out.blob.size > blob.size * 0.9) continue // not worth it (embedded: always move out)
       const newUrl = await uploadImage(out.blob, generateStoragePath(category, userId, out.extension), out.mimeType)
       replaced.set(url, newUrl)
       savedBytes += blob.size - out.blob.size
@@ -84,12 +88,21 @@ export async function optimizeUserImages(userId, onProgress = () => {}) {
   return { checked: wanted.size, optimized: replaced.size, savedBytes, failed }
 }
 
+/** Decode a data: URL by hand (the app's CSP doesn't allow fetch() of data: URLs) */
+function dataUrlToBlob(dataUrl) {
+  const [meta, b64] = dataUrl.split(',')
+  const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0))
+  return new Blob([bytes], { type: meta.match(/data:([^;]+)/)?.[1] || 'image/png' })
+}
+
 async function imageSize(blob) {
   if (typeof createImageBitmap === 'function') {
-    const bmp = await createImageBitmap(blob)
-    const size = { width: bmp.width, height: bmp.height }
-    bmp.close?.()
-    return size
+    try {
+      const bmp = await createImageBitmap(blob)
+      const size = { width: bmp.width, height: bmp.height }
+      bmp.close?.()
+      return size
+    } catch { /* stricter decoder than <img>: fall back below */ }
   }
   const url = URL.createObjectURL(blob)
   try {

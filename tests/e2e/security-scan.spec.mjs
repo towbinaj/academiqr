@@ -68,3 +68,13 @@ test('CSV export neutralises "-1+cmd|…" formulas but keeps negative numbers', 
   expect(text).toContain(`'-1+cmd|'/C calc'!A0`)
   expect(text).toMatch(/(^|,)-42(,|\r)/m)
 })
+
+test('"Optimize my images" moves images embedded in the database into Storage', async ({ page, context }) => {
+  const embedded = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGNgYPiPhkhCqXoAzFkf4WEDkYQAAAAASUVORK5CYII='
+  const { writes } = await mockSupabase(context, { signedIn: true, links: [{ ...LINK_A, image_url: embedded }, LINK_B] })
+  await page.goto('/src/pages/profile.html')
+  await page.locator('#optimize-images-btn').click()
+  await expect(page.locator('#optimize-images-status')).toContainText('Optimized 1 of 1', { timeout: 15000 })
+  expect(writes.some(w => w.table === 'storage' && w.query.includes('/links/'))).toBe(true)
+  expect(writes.find(w => w.table === 'link_items' && w.method === 'PATCH')?.body.image_url).toMatch(/^https:\/\/.*\/links\//)
+})
