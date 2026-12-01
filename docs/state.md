@@ -99,6 +99,7 @@
 | `restrict_public_profiles.sql` | Profiles readable by owner or when they publish a collection; `username_available()` (applied 2026-11-29) |
 | `restrict_analytics_inserts.sql` | Analytics inserts must match a real, visible collection and its owner (applied 2026-11-30) |
 | `server_side_passkeys.sql` | `link_list_secrets`, passkey trigger, `collection_links()`, link_items read policies, `link_belongs_to_list()` (run once the matching app update is live) |
+| `security_fixes.sql` | Passkey trigger owner checks, passkey guess limit, same-owner library resolution, hidden links hidden, username lock/format, storage image-only 5 MB, rate-limit helpers revoked |
 
 ## Infrastructure
 

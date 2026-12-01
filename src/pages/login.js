@@ -2,7 +2,7 @@
  * Login Page — Authentication (Sign In / Sign Up / Google OAuth)
  * Ported from v0.6.7 with modular architecture
  */
-import { supabase } from '../shared/supabase.js'
+import { supabase, SESSION_SCOPE_KEY } from '../shared/supabase.js'
 import { getCurrentUser, onAuthStateChange, resetPassword, updatePassword } from '../shared/auth.js'
 import { navigate } from '../shared/router.js'
 import { isValidEmail, validatePassword, setPersistentLogin, getPersistentLogin, clearPersistentLogin } from '../shared/utils.js'
@@ -22,42 +22,31 @@ async function init() {
   const loadingEl = $('loading')
   const loginEl = $('login')
 
-  // Check for OAuth/reset callback tokens in URL hash
-  // Older reset emails link to "#reset#access_token=…": use the part that carries the token
-  const rawHash = window.location.hash.substring(1)
-  const hash = rawHash.split('#').find(part => part.includes('access_token=')) || rawHash
-  if (hash) {
-    const hashParams = new URLSearchParams(hash)
-    const accessToken = hashParams.get('access_token')
-    const refreshToken = hashParams.get('refresh_token')
-    const type = hashParams.get('type')
-
-    // Clear hash immediately for security
-    if (window.history?.replaceState) {
-      window.history.replaceState(null, '', window.location.pathname + window.location.search)
-    }
-
-    if (accessToken) {
-      try {
-        const { data, error } = await Promise.race([
-          supabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken }),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 10000))
-        ])
-
-        // Password reset flow — show new password form instead of redirecting
-        if (type === 'recovery' && !error && data?.user) {
-          handlePasswordResetCallback()
-          return
-        }
-
-        if (!error && data?.user) {
-          navigate('dashboard')
-          return
-        }
-      } catch {
-        // Fall through to show login
-      }
-    }
+  // Sign-in links (Google, password reset, sign-up confirmation) come back as ?code=… and are
+  // exchanged by the Supabase client (PKCE) — only in the browser that started them. Tokens in
+  // the URL hash (#access_token=…) are no longer accepted: they let a link sign you into
+  // someone else's account.
+  const params = new URLSearchParams(window.location.search)
+  const isReset = params.get('reset') === '1'
+  const hadCode = params.has('code')
+  let session = null
+  try {
+    ;({ data: { session } } = await Promise.race([
+      supabase.auth.getSession(), // waits for any ?code= exchange to finish
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 10000)),
+    ]))
+  } catch { /* fall through to the login form */ }
+  if (hadCode || isReset || window.location.hash) {
+    window.history.replaceState?.(null, '', window.location.pathname) // drop codes from the address bar
+  }
+  if (isReset && session?.user) {
+    handlePasswordResetCallback()
+    return
+  }
+  if (isReset) {
+    setTimeout(() => showToast('This reset link has expired or was opened in a different browser. Request a new one with “Forgot password?”.', 'warning'), 300)
+  } else if (hadCode && !session) {
+    setTimeout(() => showToast('If you just confirmed your email, sign in below.', 'info'), 300)
   }
 
   // Check for saved login / existing session
@@ -261,8 +250,14 @@ async function handleEmailLogin(event) {
 }
 
 // ── Sign In ──
+/** Where the next session is kept: browser tab only, unless "Remember me" is ticked */
+function applySessionScope() {
+  try { localStorage.setItem(SESSION_SCOPE_KEY, $('remember-me')?.checked === false ? 'session' : 'local') } catch { /* ignore */ }
+}
+
 async function handleSignIn(email, password) {
   const messageEl = $('message')
+  applySessionScope()
 
   const { data, error } = await Promise.race([
     supabase.auth.signInWithPassword({ email, password }),
@@ -303,6 +298,7 @@ async function handleSignIn(email, password) {
 // ── Sign Up ──
 async function handleSignUp(email, password) {
   const messageEl = $('message')
+  applySessionScope()
 
   // Validate password strength
   const validation = validatePassword(password)
@@ -384,6 +380,7 @@ function showUnconfirmedEmailMessage(email) {
 // ── Google OAuth ──
 async function handleGoogleLogin() {
   const messageEl = $('message')
+  applySessionScope()
 
   try {
     const { error } = await supabase.auth.signInWithOAuth({

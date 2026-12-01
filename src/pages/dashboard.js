@@ -10,7 +10,7 @@ import { initThemeToggle, toggleTheme, getCurrentTheme } from '../shared/theme-t
 import { showToast } from '../shared/toast.js'
 import { renderTagChips, normalizeTag, normalizeTags, getAllUserTags, createTagInput, invalidateTagCache } from '../shared/tag-utils.js'
 import { uniqueSlug, slugify } from '../shared/slug-utils.js'
-import { escapeHtml } from '../shared/security.js'
+import { escapeHtml, sanitizeCSSColor } from '../shared/security.js'
 import { findDependentLinks, detachDependentLinks } from '../shared/link-utils.js'
 
 let user = null
@@ -350,8 +350,8 @@ function renderCollections() {
 
     // Theme preview color
     const theme = collection.theme || {}
-    const bgColor = theme.backgroundColor || theme.background_color || '#1A2F5B'
-    const accentColor = theme.accentColor || theme.accent_color || '#3B5998'
+    const bgColor = sanitizeCSSColor(theme.backgroundColor || theme.background_color) || '#1A2F5B'
+    const accentColor = sanitizeCSSColor(theme.accentColor || theme.accent_color) || '#3B5998'
 
     // Date
     const created = collection.created_at

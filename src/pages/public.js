@@ -194,10 +194,16 @@ async function loadCollection(collectionId) {
 // protected collection's links directly) and resolves library titles/images. Until that database
 // function exists (migrations/server_side_passkeys.sql), fall back to reading link_items.
 class PasskeyRequired extends Error {}
+class PasskeyLocked extends Error {}
 
 async function loadLinks(collectionId, code = null) {
   const { data: rpcLinks, error: rpcError } = await supabase.rpc('collection_links', { p_list_id: collectionId, p_code: code })
-  if (!rpcError) return Array.isArray(rpcLinks) ? rpcLinks.filter(l => l.is_active !== false) : []
+  if (!rpcError) {
+    // Wrong/missing codes come back as { error } (so the server can count them)
+    if (rpcLinks?.error === 'passkey_locked') throw new PasskeyLocked()
+    if (rpcLinks?.error) throw new PasskeyRequired()
+    return Array.isArray(rpcLinks) ? rpcLinks.filter(l => l.is_active !== false) : []
+  }
   if (rpcError.code === '28P01' || /passkey_invalid/.test(rpcError.message || '')) throw new PasskeyRequired()
   if (rpcError.code !== 'PGRST202' && rpcError.code !== '42883') throw rpcError // anything but "no such function"
   return loadLinksDirect(collectionId)
@@ -537,7 +543,12 @@ function showPasskeyPrompt(checkCode) {
         return
       }
       button.disabled = false
-      if (ok) return
+      if (ok === true) return
+      if (ok === 'locked') {
+        error.textContent = 'Too many wrong attempts. Please wait 10 minutes and try again.'
+        input.setAttribute('aria-invalid', 'true')
+        return
+      }
     }
     error.textContent = val ? 'That passkey isn’t right. Check it and try again.' : 'Enter the passkey to continue.'
     input.setAttribute('aria-invalid', 'true')
@@ -629,7 +640,7 @@ async function init() {
 
     // Load links and profile in parallel; the server decides whether a passkey is needed
     const [linksResult, profile] = await Promise.all([
-      loadLinks(collectionId, savedCode).catch(err => (err instanceof PasskeyRequired ? null : Promise.reject(err))),
+      loadLinks(collectionId, savedCode).catch(err => (err instanceof PasskeyRequired || err instanceof PasskeyLocked ? null : Promise.reject(err))),
       loadProfile(collection.owner_id)
     ])
 
@@ -647,6 +658,7 @@ async function init() {
           return true
         } catch (err) {
           if (err instanceof PasskeyRequired) return false
+          if (err instanceof PasskeyLocked) return 'locked'
           throw err
         }
       })

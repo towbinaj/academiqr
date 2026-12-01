@@ -67,9 +67,9 @@ export async function signUp(email, password) {
  */
 export async function resetPassword(email) {
   const { error } = await supabase.auth.resetPasswordForEmail(email, {
-    // No "#reset" here: Supabase appends "#access_token=…&type=recovery", and a second "#" made
-    // the token unreadable, so the reset link opened the plain login page.
-    redirectTo: `${window.location.origin}/index.html`
+    // ?reset=1 tells the login page to show the "Set New Password" form; with PKCE, Supabase adds
+    // &code=… and the link works in the browser that requested the reset
+    redirectTo: `${window.location.origin}/index.html?reset=1`
   })
   return { error }
 }
@@ -89,7 +89,17 @@ export async function updatePassword(newPassword) {
  * @returns {Promise<{error: object|null}>}
  */
 export async function signOut() {
-  const { error } = await supabase.auth.signOut()
+  let { error } = await supabase.auth.signOut()
+  // If the server couldn't be reached, still forget the session on THIS device — otherwise the
+  // login page would send the next person straight back into the account
+  if (error) ({ error } = await supabase.auth.signOut({ scope: 'local' }))
+  try {
+    // Leave nothing behind on a shared computer
+    for (const key of Object.keys(localStorage)) {
+      if (/^(academiq|sb-.*-auth-token)/.test(key)) localStorage.removeItem(key)
+    }
+    sessionStorage.clear()
+  } catch { /* storage unavailable */ }
   return { error }
 }
 

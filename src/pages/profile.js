@@ -32,8 +32,9 @@ function objectsToSheetData(rows) {
 function objectsToCsv(rows, headers = Object.keys(rows[0] || {})) {
   const cell = v => {
     let s = v == null ? '' : String(v)
-    // Spreadsheet apps run cells starting with = + @ (or - before a non-number) as formulas
-    if (/^[=+@\t\r]/.test(s) || /^-[^\d.]/.test(s)) s = "'" + s
+    // Spreadsheet apps run cells starting with = + - @ as formulas ("-1+cmd|…" too); plain
+    // negative numbers are left alone
+    if (/^[=+@\t\r-]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = "'" + s
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
   }
   return [headers, ...rows.map(r => headers.map(h => r[h]))]
@@ -753,6 +754,10 @@ async function deleteAccount() {
     if (!session?.access_token) {
       throw new Error('No active session. Please sign in again.')
     }
+
+    // Remove uploaded files first (incl. QR logos) in case the server function's cleanup misses
+    // a folder; it's harmless if the function deletes them too
+    try { await deleteUserImages(user.id) } catch (e) { console.warn('[Profile] Image cleanup failed:', e) }
 
     // Call the server-side Edge Function which:
     // 1. Deletes all DB data (analytics, links, collections, themes, profile)

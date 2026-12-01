@@ -158,7 +158,7 @@ export async function listUserImages(userId) {
  * @returns {Promise<number>} Number of files deleted
  */
 export async function deleteUserImages(userId) {
-  const categories = ['links', 'profiles', 'backgrounds']
+  const categories = ['links', 'profiles', 'backgrounds', 'qr-logos']
   let deletedCount = 0
 
   for (const category of categories) {
