@@ -18,7 +18,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public
-as $$
+as $fn$
 begin
   if tg_op = 'INSERT' and exists (select 1 from public.link_lists where id = new.id) then
     raise exception 'duplicate key value violates unique constraint "link_lists_pkey"' using errcode = '23505';
@@ -41,7 +41,7 @@ begin
   end if;
   new.passkey_hash := null;
   return new;
-end $$;
+end $fn$;
 
 -- 2. collection_links ------------------------------------------------------------------------
 create table if not exists public.passkey_failures (
@@ -60,7 +60,7 @@ returns jsonb
 language plpgsql
 security definer
 set search_path = public
-as $$
+as $fn$
 declare
   l record;
   secret text;
@@ -74,7 +74,7 @@ begin
 
   select passkey into secret from public.link_list_secrets where list_id = p_list_id;
   if secret is not null and l.owner_id is distinct from auth.uid() then
-    v_client := md5(coalesce(split_part(current_setting('request.headers', true)::json->>'x-forwarded-for', ',', 1), 'unknown'));
+    v_client := md5(coalesce(split_part(json_extract_path_text(current_setting('request.headers', true)::json, 'x-forwarded-for'), ',', 1), 'unknown'));
     perform pg_advisory_xact_lock(hashtext(p_list_id::text || v_client));  -- one check at a time per visitor
     select count(*) into fails from public.passkey_failures
       where list_id = p_list_id and passkey_failures.client = v_client and at > now() - interval '10 minutes';
@@ -110,7 +110,7 @@ begin
      and exists (select 1 from public.link_lists sl where sl.id = s.list_id and sl.owner_id = l.owner_id)
     where i.list_id = p_list_id and coalesce(i.is_active, true)
   ), '[]'::jsonb);
-end $$;
+end $fn$;
 grant execute on function public.collection_links(uuid, text) to anon, authenticated;
 
 -- 3. Hidden links stay hidden ------------------------------------------------------------------
@@ -131,24 +131,24 @@ create or replace function public.profiles_lock_username()
 returns trigger
 language plpgsql
 set search_path = public
-as $$
+as $fn$
 begin
   if old.username is not null and new.username is distinct from old.username and auth.uid() is not null then
     raise exception 'username cannot be changed' using errcode = '42501';
   end if;
   return new;
-end $$;
+end $fn$;
 drop trigger if exists profiles_lock_username on public.profiles;
 create trigger profiles_lock_username before update on public.profiles
   for each row execute function public.profiles_lock_username();
 
-do $$ begin
+do $do$ begin
   alter table public.profiles add constraint profiles_username_format
     check (username is null or username ~ '^[a-z0-9-]{3,30}$') not valid;   -- new values only
-exception when duplicate_object then null; end $$;
-do $$ begin
+exception when duplicate_object then null; end $do$;
+do $do$ begin
   create unique index if not exists profiles_username_lower on public.profiles (lower(username));
-exception when others then raise notice 'username case-insensitive index skipped: %', sqlerrm; end $$;
+exception when others then raise notice 'username case-insensitive index skipped: %', sqlerrm; end $do$;
 
 -- 5. Storage: images only, 5 MB max -------------------------------------------------------------
 update storage.buckets
@@ -157,7 +157,7 @@ update storage.buckets
   where id = 'link-images';
 
 -- 6. Internal helpers not callable by visitors --------------------------------------------------
-do $$
+do $do$
 declare f record;
 begin
   for f in
@@ -166,7 +166,7 @@ begin
   loop
     execute format('revoke execute on function %s from public, anon, authenticated', f.sig);
   end loop;
-end $$;
+end $do$;
 
 -- Report (paste back) ----------------------------------------------------------------------------
 select 'policy' as kind, tablename as object, policyname as name, cmd as detail
